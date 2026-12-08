@@ -1,0 +1,93 @@
+name: PhotoChaos APK bauen
+
+on:
+  push:
+    branches: [main, master]
+  workflow_dispatch:
+
+concurrency:
+  group: apk-build
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Code holen
+        uses: actions/checkout@v4
+
+      - name: Java 17 einrichten
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android-SDK einrichten
+        uses: android-actions/setup-android@v3
+
+      - name: SDK-Pakete installieren
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Gradle einrichten
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: KI-Modelle zusammensetzen und prüfen
+        run: |
+          if [ ! -d modelle ]; then
+            echo "::error title=Ordner 'modelle' fehlt::Der Ordner 'modelle' (mit den Modell-Teilen) wurde nicht hochgeladen. Lade den kompletten Inhalt der ZIP ins Repository hoch."
+            exit 1
+          fi
+          mkdir -p app/src/main/assets/models
+          cat modelle/vision.onnx.part-* > app/src/main/assets/models/vision.onnx
+          cat modelle/text.onnx.part-* > app/src/main/assets/models/text.onnx
+          cp modelle/bpe_simple_vocab_16e6.txt.gz app/src/main/assets/models/
+          sha256sum -c modelle/SHA256SUMS
+          ls -la app/src/main/assets/models
+
+      - name: APK bauen
+        shell: bash
+        run: |
+          set -o pipefail
+          gradle --version
+          gradle :app:assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
+
+      - name: Fehlerprotokoll bereitstellen
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Fehlerprotokoll
+          path: |
+            build.log
+            app/build/reports/
+          retention-days: 14
+
+      - name: APK prüfen und benennen
+        run: |
+          APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          test -s "$APK"
+          cp "$APK" PhotoChaos.apk
+          ls -la PhotoChaos.apk
+
+      - name: APK als Release bereitstellen
+        run: |
+          gh release delete apk-latest --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create apk-latest PhotoChaos.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "PhotoChaos © RM – Android APK (Build ${{ github.run_number }})" \
+            --notes "Testversion, Build ${{ github.run_number }}, Stand ${GITHUB_SHA::7}. APK auf dem Handy herunterladen und installieren (Installation aus dieser Quelle erlauben)."
+
+      - name: APK zusätzlich als Download-Artefakt
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhotoChaos-APK
+          path: PhotoChaos.apk
+          retention-days: 14
