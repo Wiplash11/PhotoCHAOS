@@ -28,13 +28,25 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Android-SDK einrichten
-        uses: android-actions/setup-android@v3
-
-      - name: SDK-Pakete installieren
+      - name: Android-SDK bereitstellen (auf dem GitHub-Rechner schon vorhanden)
+        shell: bash
         run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "SDK-Ordner: $SDK"
+          ls "$SDK" || true
+          ls "$SDK/platforms" || true
+          ls "$SDK/build-tools" || true
+          if [ ! -d "$SDK/platforms/android-34" ] || [ ! -d "$SDK/build-tools/34.0.0" ]; then
+            SM=$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n 1 || true)
+            if [ -z "$SM" ]; then
+              echo "::error title=Android-SDK fehlt::Auf diesem Rechner ist kein sdkmanager vorhanden."
+              exit 1
+            fi
+            yes | "$SM" --licenses > /dev/null || true
+            "$SM" "platforms;android-34" "build-tools;34.0.0"
+          fi
 
       - name: Gradle einrichten
         uses: gradle/actions/setup-gradle@v4
