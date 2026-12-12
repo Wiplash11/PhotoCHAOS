@@ -1,8 +1,9 @@
+
 name: PhotoChaos APK bauen
 
 on:
   push:
-    branches: [main, master]
+    branches: ['**']
   workflow_dispatch:
 
 concurrency:
@@ -21,6 +22,27 @@ jobs:
     steps:
       - name: Code holen
         uses: actions/checkout@v4
+
+      - name: Projekt bereitstellen
+        shell: bash
+        run: |
+          set -e
+          echo "Dateien im Repository:"
+          ls -la
+          if [ -f settings.gradle.kts ] && [ -d app ]; then
+            BD="$GITHUB_WORKSPACE"
+            echo "Das Projekt liegt direkt im Repository."
+          elif [ -f PhotoChaos_Code.zip ]; then
+            mkdir -p "$GITHUB_WORKSPACE/projekt"
+            unzip -q PhotoChaos_Code.zip -d "$GITHUB_WORKSPACE/projekt"
+            BD="$GITHUB_WORKSPACE/projekt"
+            echo "Projekt aus PhotoChaos_Code.zip entpackt."
+          else
+            echo "::error title=Projekt fehlt::Weder der Ordner 'app' noch die Datei PhotoChaos_Code.zip liegt im Repository. Lade PhotoChaos_Code.zip hoch."
+            exit 1
+          fi
+          echo "BUILD_DIR=$BD" >> "$GITHUB_ENV"
+          ls -la "$BD"
 
       - name: Java 17 einrichten
         uses: actions/setup-java@v4
@@ -54,24 +76,31 @@ jobs:
           gradle-version: "8.9"
 
       - name: KI-Modelle zusammensetzen und prüfen
+        shell: bash
         run: |
-          if [ ! -d modelle ]; then
-            echo "::error title=Ordner 'modelle' fehlt::Der Ordner 'modelle' (mit den Modell-Teilen) wurde nicht hochgeladen. Lade den kompletten Inhalt der ZIP ins Repository hoch."
+          set -e
+          SRC="$GITHUB_WORKSPACE"
+          [ -f "$SRC/vision.onnx.part-00" ] || SRC="$GITHUB_WORKSPACE/modelle"
+          if [ ! -f "$SRC/vision.onnx.part-00" ]; then
+            echo "::error title=Modell-Teile fehlen::Die Dateien vision.onnx.part-00 ... text.onnx.part-06, bpe_simple_vocab_16e6.txt.gz und SHA256SUMS liegen nicht im Repository. Lade sie hoch."
             exit 1
           fi
-          mkdir -p app/src/main/assets/models
-          cat modelle/vision.onnx.part-* > app/src/main/assets/models/vision.onnx
-          cat modelle/text.onnx.part-* > app/src/main/assets/models/text.onnx
-          cp modelle/bpe_simple_vocab_16e6.txt.gz app/src/main/assets/models/
-          sha256sum -c modelle/SHA256SUMS
-          ls -la app/src/main/assets/models
+          DST="$BUILD_DIR/app/src/main/assets/models"
+          mkdir -p "$DST"
+          cat "$SRC"/vision.onnx.part-* > "$DST/vision.onnx"
+          cat "$SRC"/text.onnx.part-* > "$DST/text.onnx"
+          cp "$SRC/bpe_simple_vocab_16e6.txt.gz" "$DST/"
+          cd "$BUILD_DIR"
+          sha256sum -c "$SRC/SHA256SUMS"
+          ls -la "$DST"
 
       - name: APK bauen
         shell: bash
         run: |
           set -o pipefail
+          cd "$BUILD_DIR"
           gradle --version
-          gradle :app:assembleRelease --no-daemon --stacktrace 2>&1 | tee build.log
+          gradle :app:assembleRelease --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
 
       - name: Fehlerprotokoll bereitstellen
         if: failure()
@@ -80,14 +109,15 @@ jobs:
           name: Fehlerprotokoll
           path: |
             build.log
+            projekt/app/build/reports/
             app/build/reports/
           retention-days: 14
 
       - name: APK prüfen und benennen
         run: |
-          APK=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
+          APK=$(ls "$BUILD_DIR"/app/build/outputs/apk/release/*.apk | head -n 1)
           test -s "$APK"
-          cp "$APK" PhotoChaos.apk
+          cp "$APK" "$GITHUB_WORKSPACE/PhotoChaos.apk"
           ls -la PhotoChaos.apk
 
       - name: APK als Release bereitstellen
