@@ -1,0 +1,247 @@
+package ch.rm.photomaster.app
+
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.content.IntentSender
+import android.net.Uri
+import android.provider.MediaStore
+import ch.rm.photomaster.core.Dates
+import ch.rm.photomaster.core.Duplicates
+import ch.rm.photomaster.core.FolderDef
+import ch.rm.photomaster.core.Gazetteer
+import ch.rm.photomaster.core.ImageMetrics
+import ch.rm.photomaster.core.PhotoEmb
+import ch.rm.photomaster.core.Tagger
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import java.util.Calendar
+import java.util.Date
+import java.text.SimpleDateFormat
+import java.util.Locale
+
+data class Progress(val stage: String, val done: Int, val total: Int)
+data class Album(val name: String, val count: Int, val rel: String)
+
+class Repo(val ctx: Context) {
+    val db = Db(ctx)
+    private var clip: ClipEngine? = null
+
+    private var gaz: Gazetteer? = null
+    /** Ortsverzeichnis (liegt in der App, offline). */
+    @Synchronized fun gazetteer(): Gazetteer? {
+        if (gaz == null) gaz = try { ctx.assets.open("places.tsv.gz").use { Gazetteer.load(it) } } catch (e: Exception) { null }
+        return gaz
+    }
+
+    /** Nur wenn schon geladen (für die Oberfläche, damit nichts hängt). */
+    fun gazetteerIfLoaded(): Gazetteer? = gaz
+
+    @Synchronized fun engine(): ClipEngine = clip ?: ClipEngine(ModelStore.dir(ctx), db).also { clip = it }
+
+    // ---- Import ------------------------------------------------------------------------------------------------
+    fun listAlbums(): List<Album> {
+        val counts = LinkedHashMap<String, Int>()
+        val rels = HashMap<String, String>()
+        ctx.contentResolver.query(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Images.Media.BUCKET_DISPLAY_NAME, MediaStore.Images.Media.RELATIVE_PATH),
+            "${MediaStore.Images.Media.RELATIVE_PATH} NOT LIKE ?", arrayOf("Pictures/PhotoMaster/%"), null,
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val n = c.getString(0) ?: "Unbenannt"
+                counts[n] = (counts[n] ?: 0) + 1
+                if (n !in rels) rels[n] = c.getString(1) ?: ""
+            }
+        }
+        return counts.map { Album(it.key, it.value, rels[it.key] ?: "") }.sortedByDescending { it.count }
+    }
+
+    private val dayFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+
+    /** buckets == null: alle Alben. Liest nur Verweise und Vorschaubilder; die Fotos bleiben unverändert in der Galerie. */
+    suspend fun importAlbums(buckets: Set<String>?, progress: (Progress) -> Unit): Int = withContext(Dispatchers.IO) {
+        val known = db.knownUris()
+        val year = Calendar.getInstance().get(Calendar.YEAR)
+        val sel = StringBuilder("${MediaStore.Images.Media.RELATIVE_PATH} NOT LIKE ?")
+        val args = ArrayList<String>(); args.add("Pictures/PhotoMaster/%")
+        if (buckets != null && buckets.isNotEmpty()) {
+            sel.append(" AND ${MediaStore.Images.Media.BUCKET_DISPLAY_NAME} IN (${buckets.joinToString(",") { "?" }})")
+            args.addAll(buckets)
+        }
+        class Row(val uri: Uri, val name: String, val size: Long, val date: String?, val w: Int, val h: Int, val bucket: String?)
+        val rows = ArrayList<Row>()
+        ctx.contentResolver.query(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            arrayOf(
+                MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.SIZE, MediaStore.Images.Media.DATE_TAKEN,
+                MediaStore.Images.Media.WIDTH, MediaStore.Images.Media.HEIGHT, MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
+            ),
+            sel.toString(), args.toTypedArray(), "${MediaStore.Images.Media.DATE_TAKEN} DESC",
+        )?.use { c ->
+            while (c.moveToNext()) {
+                val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, c.getLong(0))
+                if (uri.toString() in known) continue
+                val name = c.getString(1) ?: "foto"
+                val taken = c.getLong(3)
+                val date = if (taken > 0) dayFmt.format(Date(taken)).takeIf { it.substring(0, 4).toInt() in 1990..(year + 1) } else Dates.fromFilename(name, year)
+                rows.add(Row(uri, name, c.getLong(2), date, c.getInt(4), c.getInt(5), c.getString(6)))
+            }
+        }
+        var done = 0
+        progress(Progress("Fotos werden eingelesen …", 0, rows.size))
+        for (chunk in rows.chunked(16)) {
+            val thumbs = coroutineScope { chunk.map { r -> async { ImageLoader.quickThumb(ctx, r.uri) } }.awaitAll() }
+            for ((i, r) in chunk.withIndex()) db.insertPhoto(r.uri.toString(), r.name, r.size, r.date, r.w, r.h, r.bucket, thumbs[i])
+            done += chunk.size
+            progress(Progress("Fotos werden eingelesen …", done, rows.size))
+        }
+        rows.size
+    }
+
+    suspend fun importUris(uris: List<Uri>, progress: (Progress) -> Unit): Int = withContext(Dispatchers.IO) {
+        val known = db.knownUris()
+        val year = Calendar.getInstance().get(Calendar.YEAR)
+        var n = 0
+        for ((i, u) in uris.withIndex()) {
+            progress(Progress("Fotos werden eingelesen …", i, uris.size))
+            if (u.toString() in known) continue
+            var name = "foto"
+            var size = 0L
+            ctx.contentResolver.query(u, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME, android.provider.OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) { name = c.getString(0) ?: name; size = c.getLong(1) }
+            }
+            db.insertPhoto(u.toString(), name, size, Dates.fromFilename(name, year), 0, 0, "Auswahl", ImageLoader.quickThumb(ctx, u))
+            n++
+        }
+        progress(Progress("Fotos werden eingelesen …", uris.size, uris.size))
+        n
+    }
+
+    // ---- Analyse + Sortieren -----------------------------------------------------------------------------------
+    /** Kompletter Ablauf: Fotos analysieren -> Duplikate -> Motive erkennen und in DEINE Ordner sortieren. */
+    suspend fun analyzeAndSort(progress: (Progress) -> Unit, cancelled: () -> Boolean): Map<String, Int> = withContext(Dispatchers.Default) {
+        val clip = engine()
+        val todo = db.pendingAnalysis()
+        for ((i, p) in todo.withIndex()) {
+            if (cancelled()) { clip.closeVision(); return@withContext emptyMap() }
+            progress(Progress("Foto ${i + 1} von ${todo.size} wird analysiert", i, todo.size))
+            try { analyseOne(clip, p.first, Uri.parse(p.second)) }
+            catch (e: Exception) { db.markError(p.first, "${e.javaClass.simpleName}: ${e.message}") }
+            catch (e: OutOfMemoryError) { db.markError(p.first, "Zu wenig Speicher für dieses Foto") }
+        }
+        progress(Progress("Duplikate werden gesucht …", 0, 1))
+        clip.closeVision()                                  // Speicher freigeben, bevor das Text-Modell geladen wird
+        findDuplicates()
+        if (cancelled()) return@withContext emptyMap()
+        progress(Progress("Motive werden erkannt und in deine Ordner sortiert …", 0, 1))
+        val fill = tagAll()
+        clip.closeText()
+        progress(Progress("Fertig", 1, 1))
+        fill
+    }
+
+    private fun analyseOne(clip: ClipEngine, id: Long, uri: Uri) {
+        val bytes = ImageLoader.readBytes(ctx.contentResolver, uri)
+        val sha = ImageLoader.sha256(bytes)
+        val (bmp, info) = ImageLoader.decode(bytes) ?: throw IllegalStateException("Format nicht lesbar")
+        val argb = ImageLoader.pixels(bmp)
+        val emb = clip.encodeImage(argb, bmp.width, bmp.height)
+        val small = ImageLoader.scaleLong(bmp, 800)
+        val g = ImageLoader.gray(if (small === bmp) argb else ImageLoader.pixels(small))
+        val q = ImageMetrics.quality(g, small.width, small.height)
+        val ph = ImageMetrics.hex(ImageMetrics.phash(g, small.width, small.height))
+        val thumb = ImageLoader.thumbBytes(bmp)
+        val gps = ImageLoader.gps(bytes)
+        db.saveAnalysis(id, Db.Analysis(sha, info.third, info.first, info.second, ph, q.score, q.label, q.manual, q.motion, emb, thumb, gps?.first, gps?.second))
+    }
+
+    fun findDuplicates() {
+        val rows = db.dupRows()
+        val groups = Duplicates.find(
+            rows.map { it.sha }, rows.map { it.phash }, rows.map { it.emb }, rows.map { it.pixels }, rows.map { it.sharp }, rows.map { it.size },
+            window = if (rows.size > 3000) 400 else Int.MAX_VALUE,
+        )
+        val out = ArrayList<Triple<Long, Int, Pair<String, Boolean>>>()
+        for ((gi, g) in groups.withIndex()) for (m in g.members) out.add(Triple(rows[m].id, gi + 1, Pair(g.kind, m == g.best)))
+        db.saveDupGroups(out)
+    }
+
+    private fun tagsJson(tags: List<Pair<String, Float>>): String {
+        val a = JSONArray()
+        for ((n, v) in tags) a.put(JSONArray().put(n).put(v.toDouble()))
+        return a.toString()
+    }
+
+    fun tagAll(): Map<String, Int> {
+        val clip = engine()
+        val folders: List<FolderDef> = db.folders()
+        val embs = db.embeddings()
+        val out = Tagger.tag(embs, folders, clip.textEncoder, onlyOwn = true, gaz = gazetteer())
+        db.saveTags(out.results.map { Triple(it.id, tagsJson(it.tags), Pair(it.category, it.conf.toDouble())) })
+        db.applyManual()
+        return out.fill
+    }
+
+    // ---- Auf dem Handy speichern / löschen ---------------------------------------------------------------------
+    /** Kopiert die sortierten Fotos in normale Galerie-Ordner Bilder/<Ordner>/ (Originale bleiben, Dateinamen und Aufnahmedatum unverändert, schon vorhandene Fotos werden übersprungen). */
+    suspend fun saveSorted(progress: (Progress) -> Unit): Int = withContext(Dispatchers.IO) {
+        // Fotos, die schon im gleichnamigen Galerie-Album liegen, werden nicht noch einmal hineinkopiert.
+        val list = db.photos().filter { it.category != null && it.category != UNASSIGNED && it.error == null && !(it.bucket != null && it.bucket.trim().equals(it.category, true)) }
+        val rels = db.folderRels()
+        var n = 0
+        var skipped = 0
+        for ((i, p) in list.withIndex()) {
+            progress(Progress("Fotos werden gespeichert …", i, list.size))
+            try {
+                val src = Uri.parse(p.uri)
+                val mime = ctx.contentResolver.getType(src) ?: "image/jpeg"
+                val v = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, p.name)
+                    put(MediaStore.Images.Media.MIME_TYPE, mime)
+                    put(MediaStore.Images.Media.RELATIVE_PATH, targetPath(p.category!!, rels[p.category] ?: ""))
+                    put(MediaStore.Images.Media.IS_PENDING, 1)
+                }
+                val rel = targetPath(p.category!!, rels[p.category] ?: "")
+                if (existsInAlbum(p.name, rel)) { skipped++; continue }          // schon im Ordner: nicht doppelt kopieren
+                takenOf(src)?.let { v.put(MediaStore.Images.Media.DATE_TAKEN, it) }   // Aufnahmedatum bleibt, der Zeitstrahl der Galerie stimmt
+                val dst = ctx.contentResolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), v) ?: continue
+                ctx.contentResolver.openInputStream(src)!!.use { ins -> ctx.contentResolver.openOutputStream(dst)!!.use { ins.copyTo(it) } }
+                val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                ctx.contentResolver.update(dst, done, null, null)
+                n++
+            } catch (e: Exception) { }
+        }
+        progress(Progress("Fertig", list.size, list.size))
+        n
+    }
+
+    private fun takenOf(src: Uri): Long? = try {
+        ctx.contentResolver.query(src, arrayOf(MediaStore.Images.Media.DATE_TAKEN), null, null, null)?.use { c -> if (c.moveToFirst() && !c.isNull(0) && c.getLong(0) > 0) c.getLong(0) else null }
+    } catch (e: Exception) { null }
+
+    private fun existsInAlbum(name: String, rel: String): Boolean = try {
+        ctx.contentResolver.query(
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.Images.Media._ID),
+            "${MediaStore.Images.Media.DISPLAY_NAME}=? AND ${MediaStore.Images.Media.RELATIVE_PATH}=?", arrayOf(name, rel), null,
+        )?.use { it.moveToFirst() } ?: false
+    } catch (e: Exception) { false }
+
+    /** Vorhandenes Album des Nutzers, sonst ein ganz normaler Ordner Pictures/<Ordnername>/. Dateinamen bleiben wie im Original. Android erlaubt neue Bilder nur unter Pictures/ und DCIM/. */
+    private fun targetPath(category: String, rel: String): String {
+        if (rel.isNotEmpty() && (rel.startsWith("Pictures/") || rel.startsWith("DCIM/"))) return rel.trimEnd('/') + "/"
+        return "Pictures/" + category.replace(Regex("[\\\\/:*?\"<>|]"), "_").trim() + "/"
+    }
+
+    /** Löschen vom Handy: Android fragt selbst nach (Systemdialog). Nur für Fotos aus der Galerie möglich. */
+    fun deleteRequest(ids: Collection<Long>): Pair<IntentSender?, List<Long>> {
+        val byId = db.photos().associateBy { it.id }
+        val ok = ids.mapNotNull { byId[it] }.filter { Uri.parse(it.uri).authority == MediaStore.AUTHORITY }
+        if (ok.isEmpty()) return Pair(null, emptyList())
+        val sender = MediaStore.createDeleteRequest(ctx.contentResolver, ok.map { Uri.parse(it.uri) }).intentSender
+        return Pair(sender, ok.map { it.id })
+    }
+}
