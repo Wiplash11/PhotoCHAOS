@@ -1,0 +1,144 @@
+name: PhotoChaos APK bauen
+
+on:
+  push:
+    branches: ['**']
+  workflow_dispatch:
+
+concurrency:
+  group: apk-build
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Code holen
+        uses: actions/checkout@v4
+
+      - name: Projekt bereitstellen
+        shell: bash
+        run: |
+          set -e
+          echo "Dateien im Repository:"
+          ls -la
+          if [ -f settings.gradle.kts ] && [ -d app ]; then
+            BD="$GITHUB_WORKSPACE"
+            echo "Das Projekt liegt direkt im Repository."
+          elif [ -f PhotoChaos_Code.zip ]; then
+            mkdir -p "$GITHUB_WORKSPACE/projekt"
+            unzip -q PhotoChaos_Code.zip -d "$GITHUB_WORKSPACE/projekt"
+            BD="$GITHUB_WORKSPACE/projekt"
+            echo "Projekt aus PhotoChaos_Code.zip entpackt."
+          else
+            echo "::error title=Projekt fehlt::Weder der Ordner 'app' noch die Datei PhotoChaos_Code.zip liegt im Repository. Lade PhotoChaos_Code.zip hoch."
+            exit 1
+          fi
+          echo "BUILD_DIR=$BD" >> "$GITHUB_ENV"
+          ls -la "$BD"
+
+      - name: Java 17 einrichten
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Android-SDK bereitstellen (auf dem GitHub-Rechner schon vorhanden)
+        shell: bash
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          echo "SDK-Ordner: $SDK"
+          ls "$SDK" || true
+          ls "$SDK/platforms" || true
+          ls "$SDK/build-tools" || true
+          if [ ! -d "$SDK/platforms/android-34" ] || [ ! -d "$SDK/build-tools/34.0.0" ]; then
+            SM=$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -n 1 || true)
+            if [ -z "$SM" ]; then
+              echo "::error title=Android-SDK fehlt::Auf diesem Rechner ist kein sdkmanager vorhanden."
+              exit 1
+            fi
+            yes | "$SM" --licenses > /dev/null || true
+            "$SM" "platforms;android-34" "build-tools;34.0.0"
+          fi
+
+      - name: Gradle einrichten
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
+      - name: KI-Modelle bereitstellen und prüfen
+        shell: bash
+        run: |
+          set -e
+          DST="$BUILD_DIR/app/src/main/assets/models"
+          mkdir -p "$DST"
+          SRC="$GITHUB_WORKSPACE"
+          [ -f "$SRC/vision.onnx.part-00" ] || SRC="$GITHUB_WORKSPACE/modelle"
+          if gh release view models --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "Modelle aus dem Release 'models' laden."
+            gh release download models --repo "$GITHUB_REPOSITORY" --dir "$DST" --clobber \
+              --pattern vision.onnx --pattern text.onnx --pattern bpe_simple_vocab_16e6.txt.gz
+          elif [ -f "$SRC/vision.onnx.part-00" ]; then
+            echo "Modelle aus den Teil-Dateien zusammensetzen."
+            cat "$SRC"/vision.onnx.part-* > "$DST/vision.onnx"
+            cat "$SRC"/text.onnx.part-* > "$DST/text.onnx"
+            cp "$SRC/bpe_simple_vocab_16e6.txt.gz" "$DST/"
+          else
+            echo "::error title=KI-Modelle fehlen::Lege auf GitHub unter Releases ein Release mit dem Tag 'models' an und hänge vision.onnx, text.onnx und bpe_simple_vocab_16e6.txt.gz an."
+            exit 1
+          fi
+          cd "$DST"
+          printf '%s\n' \
+            "572a23d1c4d34c0f0f147978b500dfb3f8fc0b7f7b035402e6f3c3457b38131b  vision.onnx" \
+            "5b7a61ad90b54c6906a6a73e25483d1c5a0a4d907a2a4aa1164792a2c89a8867  text.onnx" \
+            "924691ac288e54409236115652ad4aa250f48203de50a9e4722a6ecd48d6804a  bpe_simple_vocab_16e6.txt.gz" \
+            | sha256sum -c -
+          ls -la
+
+      - name: APK bauen
+        shell: bash
+        run: |
+          set -o pipefail
+          cd "$BUILD_DIR"
+          gradle --version
+          gradle :app:assembleRelease --no-daemon --stacktrace 2>&1 | tee "$GITHUB_WORKSPACE/build.log"
+
+      - name: Fehlerprotokoll bereitstellen
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Fehlerprotokoll
+          path: |
+            build.log
+            projekt/app/build/reports/
+            app/build/reports/
+          retention-days: 14
+
+      - name: APK prüfen und benennen
+        run: |
+          APK=$(ls "$BUILD_DIR"/app/build/outputs/apk/release/*.apk | head -n 1)
+          test -s "$APK"
+          cp "$APK" "$GITHUB_WORKSPACE/PhotoChaos.apk"
+          ls -la PhotoChaos.apk
+
+      - name: APK als Release bereitstellen
+        run: |
+          gh release delete apk-latest --repo "$GITHUB_REPOSITORY" --yes --cleanup-tag || true
+          gh release create apk-latest PhotoChaos.apk --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "PhotoChaos © RM – Android APK (Build ${{ github.run_number }})" \
+            --notes "Testversion, Build ${{ github.run_number }}, Stand ${GITHUB_SHA::7}. APK auf dem Handy herunterladen und installieren (Installation aus dieser Quelle erlauben)."
+
+      - name: APK zusätzlich als Download-Artefakt
+        uses: actions/upload-artifact@v4
+        with:
+          name: PhotoChaos-APK
+          path: PhotoChaos.apk
+          retention-days: 14
