@@ -1,3 +1,4 @@
+
 name: PhotoChaos APK bauen
 
 on:
@@ -84,8 +85,20 @@ jobs:
           [ -f "$SRC/vision.onnx.part-00" ] || SRC="$GITHUB_WORKSPACE/modelle"
           if gh release view models --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
             echo "Modelle aus dem Release 'models' laden."
-            gh release download models --repo "$GITHUB_REPOSITORY" --dir "$DST" --clobber \
-              --pattern vision.onnx --pattern text.onnx --pattern bpe_simple_vocab_16e6.txt.gz
+            T=$(mktemp -d)
+            gh release download models --repo "$GITHUB_REPOSITORY" --dir "$T" --clobber
+            ls -la "$T"
+            # GitHub benennt doppelte oder umbenannte Dateien um (z. B. text_1.onnx): per Namensmuster zuordnen
+            V=$(ls "$T" | grep -i '^vision.*\.onnx$' | head -n 1)
+            X=$(ls "$T" | grep -i '^text.*\.onnx$' | head -n 1)
+            B=$(ls "$T" | grep -i '^bpe.*\.gz$' | head -n 1)
+            if [ -z "$V" ] || [ -z "$X" ] || [ -z "$B" ]; then
+              echo "::error title=Release models unvollständig::Es fehlen vision*.onnx, text*.onnx oder bpe*.gz."
+              exit 1
+            fi
+            cp "$T/$V" "$DST/vision.onnx"
+            cp "$T/$X" "$DST/text.onnx"
+            cp "$T/$B" "$DST/bpe_simple_vocab_16e6.txt.gz"
           elif [ -f "$SRC/vision.onnx.part-00" ]; then
             echo "Modelle aus den Teil-Dateien zusammensetzen."
             cat "$SRC"/vision.onnx.part-* > "$DST/vision.onnx"
