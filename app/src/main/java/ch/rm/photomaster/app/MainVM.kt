@@ -200,7 +200,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     fun openExport() {
         viewModelScope.launch {
             val plan = withContext(Dispatchers.IO) { repo.exportPlan() }
-            if (plan.none { it.count > 0 }) { toast("Es gibt nichts zu exportieren. Sortiere zuerst deine Fotos."); return@launch }
+            if (plan.none { it.total > 0 }) { toast("Es gibt nichts zu exportieren. Sortiere zuerst deine Fotos."); return@launch }
             exportItems.value = plan
         }
     }
@@ -209,9 +209,14 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     fun saveSorted(names: Set<String>) {
         exportItems.value = null
         runJob {
-            val n = repo.saveSorted(names) { progress.value = it }
-            toast("$n Foto(s) in ${names.size} Galerie-Ordner kopiert.")
-            say("$n Foto(s) liegen jetzt in ganz normalen Ordnern (Bilder/<Ordnername>) mit den Original-Dateinamen. Du siehst sie in der Galerie und im Datei-Explorer, per USB auch am Computer. Die Originale sind unverändert.")
+            val r = repo.saveSorted(names) { progress.value = it }
+            val parts = ArrayList<String>()
+            parts.add("${r.copied} Foto(s) in ${names.size} Galerie-Ordner kopiert")
+            if (r.already > 0) parts.add("${r.already} lagen schon im Galerie-Album")
+            if (r.failed > 0) parts.add("${r.failed} Fehler")
+            toast(parts.joinToString(", ") + ".")
+            if (r.failed > 0) say("Beim Kopieren gab es ${r.failed} Fehler. Erste Meldung: ${r.firstError}")
+            else say("${r.copied} Foto(s) liegen jetzt in ganz normalen Ordnern (Pictures/<Ordnername>) mit den Original-Dateinamen. ${if (r.already > 0) "${r.already} Foto(s) waren schon im gleichnamigen Galerie-Album und wurden nicht doppelt kopiert. " else ""}Du siehst sie in der Galerie und im Datei-Explorer. Die Originale sind unverändert.")
         }
     }
 

@@ -503,35 +503,35 @@ fun ModelInstallScreen(vm: MainVM) {
 /** Export: alle Ordner zum Ankreuzen. Gewählte Ordner werden als ganz normale Galerie-Alben auf dem Handy angelegt. */
 @Composable
 fun ExportDialog(vm: MainVM, list: List<ExportItem>) {
-    val chosen = remember { mutableStateListOf<String>().apply { addAll(list.filter { it.count > 0 }.map { it.name }) } }
+    val chosen = remember { mutableStateListOf<String>().apply { addAll(list.filter { it.total > 0 }.map { it.name }) } }
     val total = list.filter { it.name in chosen }.sumOf { it.count }
     AlertDialog(
         onDismissRequest = { vm.closeExport() },
         title = { Text("In Galerie exportieren") },
         text = {
             Column {
-                Text("Kreuze die Ordner an, die als Album in deine Galerie sollen. Es werden Kopien angelegt (Pictures/<Ordnername>), mit den Original-Dateinamen. Deine Originale bleiben unverändert, schon vorhandene Fotos werden nicht doppelt kopiert.", color = MUTED, fontSize = 12.sp)
+                Text("Kreuze die Ordner an, die als Album in deine Galerie sollen. Es werden Kopien angelegt (Pictures/<Ordnername>), mit den Original-Dateinamen. Deine Originale bleiben unverändert, schon vorhandene Fotos werden nicht doppelt kopiert.\n„neu“ = wird jetzt kopiert. „schon da“ = diese Fotos liegen schon im gleichnamigen Galerie-Album.", color = MUTED, fontSize = 12.sp)
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton({ chosen.clear(); chosen.addAll(list.filter { it.count > 0 }.map { it.name }) }) { Text("Alle") }
+                    TextButton({ chosen.clear(); chosen.addAll(list.filter { it.total > 0 }.map { it.name }) }) { Text("Alle") }
                     TextButton({ chosen.clear() }) { Text("Keine") }
                 }
                 LazyColumn(Modifier.height(320.dp)) {
                     items(list) { it0 ->
                         val on = it0.name in chosen
-                        Row(Modifier.fillMaxWidth().clickable(enabled = it0.count > 0) { if (on) chosen.remove(it0.name) else chosen.add(it0.name) }, verticalAlignment = Alignment.CenterVertically) {
-                            Checkbox(on, { if (it) chosen.add(it0.name) else chosen.remove(it0.name) }, enabled = it0.count > 0)
+                        Row(Modifier.fillMaxWidth().clickable(enabled = it0.total > 0) { if (on) chosen.remove(it0.name) else chosen.add(it0.name) }, verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(on, { if (it) chosen.add(it0.name) else chosen.remove(it0.name) }, enabled = it0.total > 0)
                             Column(Modifier.weight(1f)) {
                                 Text(it0.name, fontSize = 15.sp, fontWeight = FontWeight.Bold)
                                 if (it0.name == DUP_ALBUM) Text("Doppelte Fotos (das beste bleibt im Ordner)", color = MUTED, fontSize = 11.sp)
                                 if (it0.name == BLUR_ALBUM) Text("Stark unscharfe Fotos", color = MUTED, fontSize = 11.sp)
                             }
-                            Text(if (it0.count > 0) "${it0.count}" else "nichts neu", color = if (it0.count > 0) ACCENT else MUTED, fontSize = 13.sp)
+                            Text(if (it0.count > 0) "${it0.count} neu" else if (it0.total > 0) "${it0.total} schon da" else "leer", color = if (it0.count > 0) ACCENT else MUTED, fontSize = 13.sp)
                         }
                     }
                 }
             }
         },
-        confirmButton = { TextButton({ vm.saveSorted(chosen.toSet()) }, enabled = chosen.isNotEmpty() && total > 0) { Text("Exportieren ($total)") } },
+        confirmButton = { TextButton({ vm.saveSorted(chosen.toSet()) }, enabled = chosen.isNotEmpty()) { Text(if (total > 0) "Exportieren ($total)" else "Exportieren") } },
         dismissButton = { TextButton({ vm.closeExport() }) { Text("Abbrechen") } },
     )
 }

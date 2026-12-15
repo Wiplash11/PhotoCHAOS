@@ -27,7 +27,8 @@ import java.util.Locale
 data class Progress(val stage: String, val done: Int, val total: Int)
 const val DUP_ALBUM = "Duplikate"
 const val BLUR_ALBUM = "Fotos unscharf"
-class ExportItem(val name: String, val count: Int)
+class ExportItem(val name: String, val count: Int, val total: Int)
+class ExportResult(val copied: Int, val already: Int, val failed: Int, val firstError: String?)
 
 data class Album(val name: String, val count: Int, val rel: String)
 
@@ -205,25 +206,31 @@ class Repo(val ctx: Context) {
 
     /** Liste für den Export-Dialog: alle deine Ordner plus die von der App angelegten Ordner "Duplikate" und "Fotos unscharf", mit der Zahl der Fotos, die noch kopiert werden müssen. */
     fun exportPlan(): List<ExportItem> {
-        val counts = LinkedHashMap<String, Int>()
-        for (f in db.folders()) if (f.name != UNASSIGNED) counts[f.name] = 0
+        val fresh = LinkedHashMap<String, Int>()
+        val all = LinkedHashMap<String, Int>()
+        for (f in db.folders()) if (f.name != UNASSIGNED) { fresh[f.name] = 0; all[f.name] = 0 }
         for (p in db.photos()) {
             val t = exportTarget(p) ?: continue
-            if (alreadyThere(p, t)) continue
-            counts[t] = (counts[t] ?: 0) + 1
+            all[t] = (all[t] ?: 0) + 1
+            if (!alreadyThere(p, t)) fresh[t] = (fresh[t] ?: 0) + 1
         }
-        return counts.filter { it.value > 0 || (it.key != DUP_ALBUM && it.key != BLUR_ALBUM) }.map { ExportItem(it.key, it.value) }
+        return all.filter { it.value > 0 || (it.key != DUP_ALBUM && it.key != BLUR_ALBUM) }.map { ExportItem(it.key, fresh[it.key] ?: 0, it.value) }
     }
 
     /** Kopiert die Fotos der gewählten Ordner in normale Galerie-Ordner (Originale bleiben, Dateinamen und Aufnahmedatum unverändert, schon vorhandene Fotos werden übersprungen). */
-    suspend fun saveSorted(names: Set<String>, progress: (Progress) -> Unit): Int = withContext(Dispatchers.IO) {
+    suspend fun saveSorted(names: Set<String>, progress: (Progress) -> Unit): ExportResult = withContext(Dispatchers.IO) {
         val lower = names.map { it.lowercase() }.toSet()
-        val list = db.photos().mapNotNull { p ->
-            val t = exportTarget(p) ?: return@mapNotNull null
-            if (t.lowercase() !in lower || alreadyThere(p, t)) null else Pair(p, t)
+        var already = 0
+        val list = ArrayList<Pair<Photo, String>>()
+        for (p in db.photos()) {
+            val t = exportTarget(p) ?: continue
+            if (t.lowercase() !in lower) continue
+            if (alreadyThere(p, t)) already++ else list.add(Pair(p, t))
         }
         val rels = db.folderRels()
         var n = 0
+        var failed = 0
+        var firstError: String? = null
         for ((i, pt) in list.withIndex()) {
             val (p, t) = pt
             progress(Progress("Fotos werden gespeichert …", i, list.size))
@@ -231,7 +238,7 @@ class Repo(val ctx: Context) {
                 val src = Uri.parse(p.uri)
                 val mime = ctx.contentResolver.getType(src) ?: "image/jpeg"
                 val rel = targetPath(t, rels[t] ?: "")
-                if (existsInAlbum(p.name, rel)) continue          // schon im Ordner: nicht doppelt kopieren
+                if (existsInAlbum(p.name, rel)) { already++; continue }          // schon im Ordner: nicht doppelt kopieren
                 val v = ContentValues().apply {
                     put(MediaStore.Images.Media.DISPLAY_NAME, p.name)
                     put(MediaStore.Images.Media.MIME_TYPE, mime)
@@ -239,15 +246,24 @@ class Repo(val ctx: Context) {
                     put(MediaStore.Images.Media.IS_PENDING, 1)
                 }
                 takenOf(src)?.let { v.put(MediaStore.Images.Media.DATE_TAKEN, it) }   // Aufnahmedatum bleibt, der Zeitstrahl der Galerie stimmt
-                val dst = ctx.contentResolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), v) ?: continue
-                ctx.contentResolver.openInputStream(src)!!.use { ins -> ctx.contentResolver.openOutputStream(dst)!!.use { ins.copyTo(it) } }
-                val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
-                ctx.contentResolver.update(dst, done, null, null)
+                val dst = ctx.contentResolver.insert(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY), v)
+                    ?: throw IllegalStateException("Android hat das Anlegen in $rel abgelehnt")
+                try {
+                    ctx.contentResolver.openInputStream(src)!!.use { ins -> ctx.contentResolver.openOutputStream(dst)!!.use { ins.copyTo(it) } }
+                    val done = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                    ctx.contentResolver.update(dst, done, null, null)
+                } catch (e: Exception) {
+                    try { ctx.contentResolver.delete(dst, null, null) } catch (x: Exception) { }
+                    throw e
+                }
                 n++
-            } catch (e: Exception) { }
+            } catch (e: Exception) {
+                failed++
+                if (firstError == null) firstError = "${e.javaClass.simpleName}: ${e.message}"
+            }
         }
         progress(Progress("Fertig", list.size, list.size))
-        n
+        ExportResult(n, already, failed, firstError)
     }
 
     private fun takenOf(src: Uri): Long? = try {
