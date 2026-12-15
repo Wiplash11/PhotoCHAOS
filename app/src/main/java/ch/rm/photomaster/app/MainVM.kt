@@ -121,6 +121,12 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun importTree(tree: Uri) = runJob {
+        val n = repo.importTree(tree) { progress.value = it }
+        toast("$n WhatsApp-Bild(er) eingelesen.")
+        say("$n Bild(er) aus dem Messenger-Ordner eingelesen. Beim Analysieren werden sie wie alle anderen Fotos auf deine Ordner verteilt, und Doppelte werden gefunden.")
+    }
+
     fun importUris(uris: List<Uri>) = runJob {
         val n = repo.importUris(uris) { progress.value = it }
         toast("$n Foto(s) importiert.")

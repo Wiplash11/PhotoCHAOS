@@ -435,7 +435,7 @@ fun MoreTab(vm: MainVM, photos: List<Photo>) {
 // Import-Dialog (Alben) und Modell-Installation
 // =================================================================================================================
 @Composable
-fun AlbumDialog(vm: MainVM, onDismiss: () -> Unit) {
+fun AlbumDialog(vm: MainVM, onDismiss: () -> Unit, onWhatsApp: () -> Unit) {
     var albums by remember { mutableStateOf<List<Album>?>(null) }
     val asFolder = remember { mutableStateListOf<String>() }
     val sortFrom = remember { mutableStateListOf<String>() }
@@ -445,7 +445,9 @@ fun AlbumDialog(vm: MainVM, onDismiss: () -> Unit) {
             // Vorauswahl: Kamera, Screenshots, Messenger = lose Fotos (sortieren). Alle anderen Alben = deine Ordner.
             val loose = setOf("kamera", "camera", "screenshots", "bildschirmfotos", "download", "downloads", "whatsapp images", "whatsapp", "telegram", "instagram", "facebook", "snapchat", "unbenannt")
             for (al in list) {
-                val isLoose = al.name.lowercase() in loose || al.rel.startsWith("DCIM/Camera") || al.rel.startsWith("DCIM/")
+                val relL = al.rel.lowercase()
+                val messenger = listOf("whatsapp", "telegram", "signal", "messenger", "instagram", "snapchat").any { relL.contains(it) }
+                val isLoose = al.name.lowercase() in loose || messenger || al.rel.startsWith("DCIM/")
                 if (isLoose) sortFrom.add(al.name) else asFolder.add(al.name)
             }
         }
@@ -459,6 +461,7 @@ fun AlbumDialog(vm: MainVM, onDismiss: () -> Unit) {
             else if (a.isEmpty()) Text("Keine Fotos gefunden. Prüfe, ob PhotoChaos Zugriff auf deine Fotos hat (Android-Einstellungen → Apps → PhotoChaos → Berechtigungen).")
             else Column {
                 Text("Voreingestellt: Deine Alben werden zu Ordnern, lose Fotos (Kamera, Screenshots, WhatsApp) werden automatisch auf sie verteilt. Du kannst alles ändern.\n„Ordner“: Dieses Album ist schon sortiert. Es wird als Ordner übernommen (Name = Suchwort) und bleibt unberührt.\n„Sortieren“: Diese Fotos liegen lose herum (z. B. Kamera). Die KI verteilt sie auf deine Ordner.", color = MUTED, fontSize = 12.sp)
+                OutlinedButton(onWhatsApp, Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("WhatsApp-Ordner direkt einlesen (inkl. Sent/Private)") }
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
                     Text("Album", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     Text("Ordner", Modifier.width(62.dp), fontWeight = FontWeight.Bold, fontSize = 12.sp)
@@ -467,7 +470,7 @@ fun AlbumDialog(vm: MainVM, onDismiss: () -> Unit) {
                 LazyColumn(Modifier.height(300.dp)) {
                     items(a) { al ->
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("${al.name} (${al.count})", Modifier.weight(1f), fontSize = 14.sp)
+                            Text(if (al.rel.lowercase().contains("whatsapp") && !al.name.lowercase().contains("whatsapp")) "WhatsApp ${al.name} (${al.count})" else "${al.name} (${al.count})", Modifier.weight(1f), fontSize = 14.sp)
                             Checkbox(al.name in asFolder, { if (it) asFolder.add(al.name) else asFolder.remove(al.name) }, Modifier.width(62.dp))
                             Checkbox(al.name in sortFrom, { if (it) sortFrom.add(al.name) else sortFrom.remove(al.name) }, Modifier.width(72.dp))
                         }

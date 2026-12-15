@@ -5,6 +5,7 @@ import android.content.ContentValues
 import android.content.Context
 import android.content.IntentSender
 import android.net.Uri
+import android.provider.DocumentsContract
 import android.provider.MediaStore
 import ch.rm.photomaster.core.ClipPreprocess
 import ch.rm.photomaster.core.Data
@@ -129,6 +130,45 @@ class Repo(val ctx: Context) {
             n++
         }
         progress(Progress("Fotos werden eingelesen …", uris.size, uris.size))
+        n
+    }
+
+    /** WhatsApp (oder ein anderer Messenger-Ordner) direkt einlesen: geht in alle Unterordner (Images, Sent, Private ...) und nimmt jedes Bild auf,
+     *  auch wenn die Galerie es nicht anzeigt. Originale bleiben liegen. Doppelte und dreifache Bilder erkennt danach dieselbe Analyse wie bei allen Fotos. */
+    suspend fun importTree(tree: Uri, progress: (Progress) -> Unit): Int = withContext(Dispatchers.IO) {
+        val known = db.knownUris()
+        val year = Calendar.getInstance().get(Calendar.YEAR)
+        val found = ArrayList<Triple<Uri, String, Pair<Long, Long>>>()   // uri, name, (size, geaendert)
+        val skip = listOf("sticker", "profile", "statuses", "avatar", "backup", "databases")
+        fun walk(docId: String, depth: Int) {
+            if (depth > 8) return
+            val kids = DocumentsContract.buildChildDocumentsUriUsingTree(tree, docId)
+            val subs = ArrayList<String>()
+            ctx.contentResolver.query(kids, arrayOf(
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_DISPLAY_NAME, DocumentsContract.Document.COLUMN_MIME_TYPE,
+                DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED), null, null, null,
+            )?.use { c ->
+                while (c.moveToNext()) {
+                    val id = c.getString(0); val nm = c.getString(1) ?: continue; val mime = c.getString(2) ?: ""
+                    if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
+                        if (skip.none { nm.lowercase().contains(it) }) subs.add(id)
+                    } else if (mime.startsWith("image/") && mime != "image/gif" && !nm.startsWith(".")) {
+                        found.add(Triple(DocumentsContract.buildDocumentUriUsingTree(tree, id), nm, Pair(c.getLong(3), c.getLong(4))))
+                    }
+                }
+            }
+            for (s in subs) walk(s, depth + 1)
+        }
+        walk(DocumentsContract.getTreeDocumentId(tree), 0)
+        var n = 0
+        for ((i, f) in found.withIndex()) {
+            progress(Progress("WhatsApp-Bilder werden eingelesen …", i, found.size))
+            if (f.first.toString() in known) continue
+            val date = Dates.fromFilename(f.second, year) ?: if (f.third.second > 0) dayFmt.format(Date(f.third.second)) else null
+            db.insertPhoto(f.first.toString(), f.second, f.third.first, date, 0, 0, "WhatsApp", ImageLoader.quickThumb(ctx, f.first))
+            n++
+        }
+        progress(Progress("WhatsApp-Bilder werden eingelesen …", found.size, found.size))
         n
     }
 

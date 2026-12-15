@@ -107,6 +107,12 @@ fun Root(vm: MainVM) {
     LaunchedEffect(delReq) { delReq?.let { deleteLauncher.launch(IntentSenderRequest.Builder(it.sender).build()) } }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { uris -> if (uris.isNotEmpty()) vm.importUris(uris) }
+    val treePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            try { ctx.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (e: Exception) { }
+            vm.importTree(uri)
+        }
+    }
     val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
         if (hasPhotoAccess(ctx)) albums = true else vm.toast("Ohne Zugriff auf deine Fotos kann ich nichts importieren. Du kannst stattdessen „Fotos wählen“ benutzen.")
     }
@@ -163,7 +169,7 @@ fun Root(vm: MainVM) {
             }
         }
     }
-    if (albums) AlbumDialog(vm) { albums = false }
+    if (albums) AlbumDialog(vm, { albums = false }, { albums = false; treePicker.launch(null) })
     exportItems?.let { ExportDialog(vm, it) }
     ideaList?.let { IdeasDialog(vm, it) }
 }
