@@ -507,7 +507,7 @@ fun ExportDialog(vm: MainVM, list: List<ExportItem>) {
     val total = list.filter { it.name in chosen }.sumOf { it.count }
     AlertDialog(
         onDismissRequest = { vm.closeExport() },
-        title = { Text("In Galerie exportieren") },
+        title = { Text("Ordnerstruktur in die Galerie") },
         text = {
             Column {
                 Text("Kreuze die Ordner an, die als Album in deine Galerie sollen. Es werden Kopien angelegt (Pictures/<Ordnername>), mit den Original-Dateinamen. Deine Originale bleiben unverändert, schon vorhandene Fotos werden nicht doppelt kopiert.\n„neu“ = wird jetzt kopiert. „schon da“ = diese Fotos liegen schon im gleichnamigen Galerie-Album.", color = MUTED, fontSize = 12.sp)

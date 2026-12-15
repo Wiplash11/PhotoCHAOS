@@ -159,6 +159,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
                 val total = fill.values.sum()
                 val txt = if (fill.isEmpty()) "Die KI hat kein Foto sicher einem deiner Ordner zugeordnet." else "Sortiert: " + fill.entries.sortedByDescending { it.value }.joinToString(", ") { "${it.key.split("/").last()} ${it.value}" }
                 toast("Fertig. $total Foto(s) in deine Ordner sortiert."); say(txt)
+                openExport()        // gleich anbieten: die KI-Ordnerstruktur in die Galerie exportieren (alle Ordner mit neuen Fotos sind vorgewählt)
             }
         }
     }
