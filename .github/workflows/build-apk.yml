@@ -115,6 +115,14 @@ jobs:
             | sha256sum -c -
           ls -la
 
+      - name: Text-Modell für Android anpassen
+        shell: bash
+        run: |
+          set -e
+          python3 -m pip install --quiet onnx
+          python3 "$GITHUB_WORKSPACE/tools/patch_text_onnx.py" "$BUILD_DIR/app/src/main/assets/models/text.onnx"
+          ls -la "$BUILD_DIR/app/src/main/assets/models/"
+
       - name: APK bauen
         shell: bash
         run: |
