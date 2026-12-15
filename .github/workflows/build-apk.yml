@@ -1,4 +1,3 @@
-
 name: PhotoChaos APK bauen
 
 on:
@@ -98,12 +97,12 @@ jobs:
             fi
             cp "$T/$V" "$DST/vision.onnx"
             cp "$T/$X" "$DST/text.onnx"
-            cp "$T/$B" "$DST/bpe_simple_vocab_16e6.txt.gz"
+            cp "$T/$B" "$DST/bpe_vocab.dat"
           elif [ -f "$SRC/vision.onnx.part-00" ]; then
             echo "Modelle aus den Teil-Dateien zusammensetzen."
             cat "$SRC"/vision.onnx.part-* > "$DST/vision.onnx"
             cat "$SRC"/text.onnx.part-* > "$DST/text.onnx"
-            cp "$SRC/bpe_simple_vocab_16e6.txt.gz" "$DST/"
+            cp "$SRC/bpe_simple_vocab_16e6.txt.gz" "$DST/bpe_vocab.dat"
           else
             echo "::error title=KI-Modelle fehlen::Lege auf GitHub unter Releases ein Release mit dem Tag 'models' an und hänge vision.onnx, text.onnx und bpe_simple_vocab_16e6.txt.gz an."
             exit 1
@@ -112,7 +111,7 @@ jobs:
           printf '%s\n' \
             "572a23d1c4d34c0f0f147978b500dfb3f8fc0b7f7b035402e6f3c3457b38131b  vision.onnx" \
             "5b7a61ad90b54c6906a6a73e25483d1c5a0a4d907a2a4aa1164792a2c89a8867  text.onnx" \
-            "924691ac288e54409236115652ad4aa250f48203de50a9e4722a6ecd48d6804a  bpe_simple_vocab_16e6.txt.gz" \
+            "924691ac288e54409236115652ad4aa250f48203de50a9e4722a6ecd48d6804a  bpe_vocab.dat" \
             | sha256sum -c -
           ls -la
 
@@ -136,11 +135,24 @@ jobs:
           retention-days: 14
 
       - name: APK prüfen und benennen
+        shell: bash
         run: |
+          set -e
           APK=$(ls "$BUILD_DIR"/app/build/outputs/apk/release/*.apk | head -n 1)
           test -s "$APK"
           cp "$APK" "$GITHUB_WORKSPACE/PhotoChaos.apk"
-          ls -la PhotoChaos.apk
+          ls -la "$GITHUB_WORKSPACE/PhotoChaos.apk"
+          BT="$ANDROID_HOME/build-tools/34.0.0"
+          echo "== Zip-Test =="
+          unzip -tq "$GITHUB_WORKSPACE/PhotoChaos.apk"
+          echo "== Signatur =="
+          "$BT/apksigner" verify --verbose "$GITHUB_WORKSPACE/PhotoChaos.apk" | head -n 8
+          echo "== Manifest =="
+          "$BT/aapt2" dump badging "$GITHUB_WORKSPACE/PhotoChaos.apk" | grep -E "^package|sdkVersion|native-code" || true
+          echo "== Modelle in der APK =="
+          unzip -l "$GITHUB_WORKSPACE/PhotoChaos.apk" | grep -E "assets/models/bpe_vocab.dat" || { echo "::error title=Wortliste fehlt in der APK::assets/models/bpe_vocab.dat fehlt."; exit 1; }
+          unzip -l "$GITHUB_WORKSPACE/PhotoChaos.apk" | grep -E "assets/models/" || { echo "::error title=Modelle fehlen in der APK::assets/models/ ist leer."; exit 1; }
+          unzip -l "$GITHUB_WORKSPACE/PhotoChaos.apk" | grep -E "lib/arm64-v8a/libonnxruntime" || { echo "::error title=ONNX-Bibliothek fehlt::libonnxruntime.so ist nicht in der APK."; exit 1; }
 
       - name: APK als Release bereitstellen
         run: |

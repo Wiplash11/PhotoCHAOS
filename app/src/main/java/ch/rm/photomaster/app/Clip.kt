@@ -18,13 +18,16 @@ object ModelStore {
 
     fun dir(ctx: Context) = File(ctx.filesDir, "models")
 
+    /** Name in der APK. Die Wortliste liegt dort als .dat, weil Android .gz-Dateien in assets nicht zuverlässig mitnimmt. */
+    private fun assetName(f: String) = if (f.endsWith(".gz")) "bpe_vocab.dat" else f
+
     fun ready(ctx: Context): Boolean = FILES.all { f ->
         val file = File(dir(ctx), f)
         file.exists() && file.length() > 0 && sizeInApk(ctx, f).let { it < 0 || it == file.length() }
     }
 
     private fun sizeInApk(ctx: Context, name: String): Long = try {
-        ctx.assets.openFd("models/$name").use { it.length }
+        ctx.assets.openFd("models/${assetName(name)}").use { it.length }
     } catch (e: Exception) { -1L }
 
     /** progress: 0..1 */
@@ -37,7 +40,12 @@ object ModelStore {
             val want = sizeInApk(ctx, f)
             if (out.exists() && out.length() == want) { done += want; progress(done / total); continue }
             val tmp = File(d, "$f.tmp")
-            ctx.assets.open("models/$f").use { ins -> tmp.outputStream().use { os ->
+            val aName = assetName(f)
+            val ins0 = try { ctx.assets.open("models/$aName") } catch (e: Exception) {
+                val have = try { ctx.assets.list("models")?.joinToString() } catch (x: Exception) { "?" }
+                throw java.io.IOException("In der App fehlt $aName (vorhanden: $have)")
+            }
+            ins0.use { ins -> tmp.outputStream().use { os ->
                 val buf = ByteArray(1 shl 20)
                 while (true) {
                     val n = ins.read(buf); if (n < 0) break

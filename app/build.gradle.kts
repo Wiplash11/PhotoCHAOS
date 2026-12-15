@@ -30,7 +30,7 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
     lint { checkReleaseBuilds = false; abortOnError = false }
-    androidResources { noCompress += listOf("onnx", "gz", "jpg") }
+    androidResources { noCompress += listOf("onnx", "gz", "dat", "jpg") }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
 
