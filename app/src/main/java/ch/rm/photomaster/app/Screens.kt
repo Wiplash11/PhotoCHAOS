@@ -176,7 +176,7 @@ fun HomeTab(vm: MainVM, photos: List<Photo>, folders: List<ch.rm.photomaster.cor
                     Text("Automatisch analysieren & sortieren", fontWeight = FontWeight.Bold)
                 }
                 if (photos.any { it.category != null && it.category != UNASSIGNED }) {
-                    OutlinedButton({ vm.saveSorted() }, Modifier.fillMaxWidth().height(50.dp).padding(top = 8.dp)) { Text("In Galerie-Ordner exportieren", fontWeight = FontWeight.Bold) }
+                    OutlinedButton({ vm.openExport() }, Modifier.fillMaxWidth().height(50.dp).padding(top = 8.dp)) { Text("In Galerie-Ordner exportieren", fontWeight = FontWeight.Bold) }
                 }
                 Text("Läuft komplett auf dem Handy, ohne Internet. Deine Fotos verlassen das Gerät nie.", color = MUTED, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp, bottom = 24.dp))
             }
@@ -401,7 +401,7 @@ fun MoreTab(vm: MainVM, photos: List<Photo>) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text("Speichern", fontWeight = FontWeight.Bold, fontSize = 18.sp)
         Text("Kopiert deine sortierten Fotos zurück in die Galerie, in ganz normale Ordner (Bilder/<Ordnername>) mit den Original-Dateinamen. Sichtbar in der Galerie, im Datei-Explorer und per USB am Computer. Die Originale bleiben unverändert.", color = MUTED, fontSize = 13.sp)
-        Button({ vm.saveSorted() }, Modifier.fillMaxWidth(), enabled = photos.any { it.category != null }) { Text("Sortierte Fotos in Galerie-Ordner exportieren") }
+        Button({ vm.openExport() }, Modifier.fillMaxWidth(), enabled = photos.any { it.category != null }) { Text("Ordner wählen und in Galerie exportieren") }
         HorizontalDivider(Modifier.padding(vertical = 6.dp))
         Text("Zurücksetzen", fontWeight = FontWeight.Bold, fontSize = 18.sp)
         Text("Entfernt alle Fotos und alle Ordner aus PhotoChaos, damit alles wieder leer ist. Deine Originalfotos in der Galerie werden dabei NICHT gelöscht.", color = MUTED, fontSize = 13.sp)
@@ -497,4 +497,41 @@ fun ModelInstallScreen(vm: MainVM) {
             Button({ vm.installModels() }) { Text("Erneut versuchen") }
         }
     }
+}
+
+
+/** Export: alle Ordner zum Ankreuzen. Gewählte Ordner werden als ganz normale Galerie-Alben auf dem Handy angelegt. */
+@Composable
+fun ExportDialog(vm: MainVM, list: List<ExportItem>) {
+    val chosen = remember { mutableStateListOf<String>().apply { addAll(list.filter { it.count > 0 }.map { it.name }) } }
+    val total = list.filter { it.name in chosen }.sumOf { it.count }
+    AlertDialog(
+        onDismissRequest = { vm.closeExport() },
+        title = { Text("In Galerie exportieren") },
+        text = {
+            Column {
+                Text("Kreuze die Ordner an, die als Album in deine Galerie sollen. Es werden Kopien angelegt (Pictures/<Ordnername>), mit den Original-Dateinamen. Deine Originale bleiben unverändert, schon vorhandene Fotos werden nicht doppelt kopiert.", color = MUTED, fontSize = 12.sp)
+                Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton({ chosen.clear(); chosen.addAll(list.filter { it.count > 0 }.map { it.name }) }) { Text("Alle") }
+                    TextButton({ chosen.clear() }) { Text("Keine") }
+                }
+                LazyColumn(Modifier.height(320.dp)) {
+                    items(list) { it0 ->
+                        val on = it0.name in chosen
+                        Row(Modifier.fillMaxWidth().clickable(enabled = it0.count > 0) { if (on) chosen.remove(it0.name) else chosen.add(it0.name) }, verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(on, { if (it) chosen.add(it0.name) else chosen.remove(it0.name) }, enabled = it0.count > 0)
+                            Column(Modifier.weight(1f)) {
+                                Text(it0.name, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                if (it0.name == DUP_ALBUM) Text("Doppelte Fotos (das beste bleibt im Ordner)", color = MUTED, fontSize = 11.sp)
+                                if (it0.name == BLUR_ALBUM) Text("Stark unscharfe Fotos", color = MUTED, fontSize = 11.sp)
+                            }
+                            Text(if (it0.count > 0) "${it0.count}" else "nichts neu", color = if (it0.count > 0) ACCENT else MUTED, fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton({ vm.saveSorted(chosen.toSet()) }, enabled = chosen.isNotEmpty() && total > 0) { Text("Exportieren ($total)") } },
+        dismissButton = { TextButton({ vm.closeExport() }) { Text("Abbrechen") } },
+    )
 }

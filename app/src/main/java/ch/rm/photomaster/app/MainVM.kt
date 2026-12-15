@@ -194,10 +194,25 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     }
 
     // ---- Speichern / Zurücksetzen --------------------------------------------------------------------------------
-    fun saveSorted() = runJob {
-        val n = repo.saveSorted { progress.value = it }
-        toast("$n Foto(s) in deine Galerie-Ordner kopiert.")
-        say("$n Foto(s) liegen jetzt in ganz normalen Ordnern (Bilder/<Ordnername>) mit den Original-Dateinamen. Du siehst sie in der Galerie und im Datei-Explorer, per USB auch am Computer. Die Originale sind unverändert.")
+    val exportItems = MutableStateFlow<List<ExportItem>?>(null)
+
+    /** Öffnet den Export-Dialog mit allen Ordnern zum Ankreuzen. */
+    fun openExport() {
+        viewModelScope.launch {
+            val plan = withContext(Dispatchers.IO) { repo.exportPlan() }
+            if (plan.none { it.count > 0 }) { toast("Es gibt nichts zu exportieren. Sortiere zuerst deine Fotos."); return@launch }
+            exportItems.value = plan
+        }
+    }
+    fun closeExport() { exportItems.value = null }
+
+    fun saveSorted(names: Set<String>) {
+        exportItems.value = null
+        runJob {
+            val n = repo.saveSorted(names) { progress.value = it }
+            toast("$n Foto(s) in ${names.size} Galerie-Ordner kopiert.")
+            say("$n Foto(s) liegen jetzt in ganz normalen Ordnern (Bilder/<Ordnername>) mit den Original-Dateinamen. Du siehst sie in der Galerie und im Datei-Explorer, per USB auch am Computer. Die Originale sind unverändert.")
+        }
     }
 
     fun resetAll() { repo.db.wipe(); thumbs.evictAll(); refresh(); toast("Alles gelöscht: Fotoliste und Ordner sind leer. Deine Originalfotos in der Galerie sind unberührt."); say("Alles zurückgesetzt.") }
