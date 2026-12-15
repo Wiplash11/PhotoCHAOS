@@ -172,6 +172,7 @@ fun HomeTab(vm: MainVM, photos: List<Photo>, folders: List<ch.rm.photomaster.cor
                     }
                 }
             } else {
+                OutlinedButton({ vm.suggestIdeas() }, Modifier.fillMaxWidth().height(50.dp).padding(bottom = 8.dp)) { Text("✨ KI schlägt Ordner vor", fontWeight = FontWeight.Bold) }
                 Button({ vm.analyzeAndSort() }, Modifier.fillMaxWidth().height(54.dp), colors = ButtonDefaults.buttonColors(containerColor = ACCENT)) {
                     Text("Automatisch analysieren & sortieren", fontWeight = FontWeight.Bold)
                 }
@@ -533,5 +534,40 @@ fun ExportDialog(vm: MainVM, list: List<ExportItem>) {
         },
         confirmButton = { TextButton({ vm.saveSorted(chosen.toSet()) }, enabled = chosen.isNotEmpty()) { Text(if (total > 0) "Exportieren ($total)" else "Exportieren") } },
         dismissButton = { TextButton({ vm.closeExport() }) { Text("Abbrechen") } },
+    )
+}
+
+
+/** Die KI schlägt Ordner vor (Themen und Orte aus deinen Fotos). Gewählte werden angelegt und sofort sortiert. */
+@Composable
+fun IdeasDialog(vm: MainVM, list: List<FolderIdea>) {
+    val chosen = remember { mutableStateListOf<String>().apply { addAll(list.map { it.name }) } }
+    AlertDialog(
+        onDismissRequest = { vm.closeIdeas() },
+        title = { Text("Ordner-Vorschläge der KI") },
+        text = {
+            Column {
+                Text("Die KI hat in deinen Fotos diese Themen und Orte gefunden. Kreuze an, was als Ordner angelegt werden soll. Danach werden die Fotos sortiert, und du kannst die Ordner in die Galerie exportieren. Die Zahl ist die erste Schätzung; wie viele Fotos wirklich in den Ordner kommen, entscheidet der feste KI-Filter.", color = MUTED, fontSize = 12.sp)
+                Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                    TextButton({ chosen.clear(); chosen.addAll(list.map { it.name }) }) { Text("Alle") }
+                    TextButton({ chosen.clear() }) { Text("Keine") }
+                }
+                LazyColumn(Modifier.height(320.dp)) {
+                    items(list) { idea ->
+                        val on = idea.name in chosen
+                        Row(Modifier.fillMaxWidth().clickable { if (on) chosen.remove(idea.name) else chosen.add(idea.name) }, verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(on, { if (it) chosen.add(idea.name) else chosen.remove(idea.name) })
+                            Column(Modifier.weight(1f)) {
+                                Text(idea.name, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                                Text(idea.kind, color = MUTED, fontSize = 11.sp)
+                            }
+                            Text("ca. ${idea.count}", color = ACCENT, fontSize = 13.sp)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton({ vm.createIdeas(chosen.toSet()) }, enabled = chosen.isNotEmpty()) { Text("Anlegen & sortieren (${chosen.size})") } },
+        dismissButton = { TextButton({ vm.closeIdeas() }) { Text("Abbrechen") } },
     )
 }

@@ -83,6 +83,7 @@ fun Root(vm: MainVM) {
     val pendingFolder by vm.pendingOpenFolder.collectAsState()
     val delReq by vm.deleteReq.collectAsState()
     val exportItems by vm.exportItems.collectAsState()
+    val ideaList by vm.ideas.collectAsState()
     val snack = remember { SnackbarHostState() }
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var openFolder by remember { mutableStateOf<String?>(null) }
@@ -164,4 +165,5 @@ fun Root(vm: MainVM) {
     }
     if (albums) AlbumDialog(vm) { albums = false }
     exportItems?.let { ExportDialog(vm, it) }
+    ideaList?.let { IdeasDialog(vm, it) }
 }

@@ -6,12 +6,14 @@ import android.content.Context
 import android.content.IntentSender
 import android.net.Uri
 import android.provider.MediaStore
+import ch.rm.photomaster.core.Data
 import ch.rm.photomaster.core.Dates
 import ch.rm.photomaster.core.Duplicates
 import ch.rm.photomaster.core.FolderDef
 import ch.rm.photomaster.core.Gazetteer
 import ch.rm.photomaster.core.ImageMetrics
 import ch.rm.photomaster.core.PhotoEmb
+import ch.rm.photomaster.core.Scoring
 import ch.rm.photomaster.core.Tagger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -27,6 +29,7 @@ import java.util.Locale
 data class Progress(val stage: String, val done: Int, val total: Int)
 const val DUP_ALBUM = "Duplikate"
 const val BLUR_ALBUM = "Fotos unscharf"
+class FolderIdea(val name: String, val count: Int, val kind: String)
 class ExportItem(val name: String, val count: Int, val total: Int)
 class ExportResult(val copied: Int, val already: Int, val failed: Int, val firstError: String?)
 
@@ -130,14 +133,7 @@ class Repo(val ctx: Context) {
     /** Kompletter Ablauf: Fotos analysieren -> Duplikate -> Motive erkennen und in DEINE Ordner sortieren. */
     suspend fun analyzeAndSort(progress: (Progress) -> Unit, cancelled: () -> Boolean): Map<String, Int> = withContext(Dispatchers.Default) {
         val clip = engine()
-        val todo = db.pendingAnalysis()
-        for ((i, p) in todo.withIndex()) {
-            if (cancelled()) { clip.closeVision(); return@withContext emptyMap() }
-            progress(Progress("Foto ${i + 1} von ${todo.size} wird analysiert", i, todo.size))
-            try { analyseOne(clip, p.first, Uri.parse(p.second)) }
-            catch (e: Exception) { db.markError(p.first, "${e.javaClass.simpleName}: ${e.message}") }
-            catch (e: OutOfMemoryError) { db.markError(p.first, "Zu wenig Speicher für dieses Foto") }
-        }
+        if (!analyzePending(clip, progress, cancelled)) { clip.closeVision(); return@withContext emptyMap() }
         progress(Progress("Duplikate werden gesucht …", 0, 1))
         clip.closeVision()                                  // Speicher freigeben, bevor das Text-Modell geladen wird
         findDuplicates()
@@ -147,6 +143,49 @@ class Repo(val ctx: Context) {
         clip.closeText()
         progress(Progress("Fertig", 1, 1))
         fill
+    }
+
+    /** Analysiert alle Fotos, die noch nicht analysiert sind. false = abgebrochen. */
+    private fun analyzePending(clip: ClipEngine, progress: (Progress) -> Unit, cancelled: () -> Boolean): Boolean {
+        val todo = db.pendingAnalysis()
+        for ((i, p) in todo.withIndex()) {
+            if (cancelled()) return false
+            progress(Progress("Foto ${i + 1} von ${todo.size} wird analysiert", i, todo.size))
+            try { analyseOne(clip, p.first, Uri.parse(p.second)) }
+            catch (e: Exception) { db.markError(p.first, "${e.javaClass.simpleName}: ${e.message}") }
+            catch (e: OutOfMemoryError) { db.markError(p.first, "Zu wenig Speicher für dieses Foto") }
+        }
+        return true
+    }
+
+    /** Nur analysieren (ohne Ordner): damit die KI danach Ordner vorschlagen kann. */
+    suspend fun analyzeOnly(progress: (Progress) -> Unit, cancelled: () -> Boolean): Boolean = withContext(Dispatchers.Default) {
+        val clip = engine()
+        val ok = analyzePending(clip, progress, cancelled)
+        clip.closeVision()
+        ok
+    }
+
+    /** Schlägt Ordner vor: häufige Themen in deinen Fotos (Essen, Hunde, Autos, Strand …) und Orte aus den GPS-Daten. Nichts wird angelegt, bevor du wählst. */
+    fun suggestFolders(places: List<Pair<String, Int>>): List<FolderIdea> {
+        val embs = db.embeddings()
+        if (embs.isEmpty()) return emptyList()
+        val clip = engine()
+        val tax = Data.TAXONOMY
+        val text = clip.textEncoder.encode(tax.map { it.second } + Data.NEUTRAL)
+        val probs = Scoring.scoreLabels(embs.map { it.emb }, text)
+        clip.closeText()
+        val counts = IntArray(tax.size)
+        for (p in probs) {
+            var b = 0
+            for (j in 1 until p.size) if (p[j] > p[b]) b = j
+            if (b < tax.size && p[b] >= Tagger.ACCEPT) counts[b]++
+        }
+        val have = db.folders().map { it.name.lowercase() }.toSet()
+        val themes = tax.indices.filter { counts[it] >= 5 && tax[it].first.lowercase() !in have }
+            .sortedByDescending { counts[it] }.take(14).map { FolderIdea(tax[it].first, counts[it], "Thema") }
+        val orte = places.filter { it.second >= 5 && it.first.lowercase() !in have }.take(8).map { FolderIdea(it.first, it.second, "Ort") }
+        return themes + orte
     }
 
     private fun analyseOne(clip: ClipEngine, id: Long, uri: Uri) {

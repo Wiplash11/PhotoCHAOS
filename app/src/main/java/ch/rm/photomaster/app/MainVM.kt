@@ -151,7 +151,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     fun analyzeAndSort() {
         if (!modelsReady.value) { toast("Die KI-Modelle sind noch nicht installiert."); return }
         if (photos.value.isEmpty()) { toast("Importiere zuerst Fotos."); return }
-        if (folders.value.isEmpty()) { toast("Lege zuerst mindestens einen Ordner an. Sein Name ist das Suchwort für die KI."); return }
+        if (folders.value.isEmpty()) { suggestIdeas(); return }      // noch keine Ordner: erst analysieren, dann schlägt die KI Ordner vor
         runJob {
             val fill = repo.analyzeAndSort({ progress.value = it }, { cancelled })
             if (cancelled) { toast("Abgebrochen."); say("Analyse abgebrochen. Bereits analysierte Fotos bleiben gespeichert.") }
@@ -162,6 +162,35 @@ class MainVM(app: Application) : AndroidViewModel(app) {
                 openExport()        // gleich anbieten: die KI-Ordnerstruktur in die Galerie exportieren (alle Ordner mit neuen Fotos sind vorgewählt)
             }
         }
+    }
+
+    // ---- KI schlägt Ordner vor -----------------------------------------------------------------------------------
+    val ideas = MutableStateFlow<List<FolderIdea>?>(null)
+
+    fun suggestIdeas() {
+        if (!modelsReady.value) { toast("Die KI-Modelle sind noch nicht installiert."); return }
+        if (photos.value.isEmpty()) { toast("Importiere zuerst Fotos."); return }
+        if (photos.value.any { it.analyzed }) { openIdeas(); return }
+        runJob {
+            val ok = repo.analyzeOnly({ progress.value = it }, { cancelled })
+            if (!ok) toast("Abgebrochen.") else openIdeas()
+        }
+    }
+
+    private fun openIdeas() {
+        viewModelScope.launch {
+            val l = withContext(Dispatchers.Default) { repo.suggestFolders(places.value) }
+            if (l.isEmpty()) toast("Die KI hat keine Vorschläge gefunden. Lege Ordner selbst an („Neuer Ordner“).") else ideas.value = l
+        }
+    }
+    fun closeIdeas() { ideas.value = null }
+
+    /** Legt die gewählten Vorschläge als Ordner an und sortiert sofort; danach wird der Export angeboten. */
+    fun createIdeas(names: Set<String>) {
+        ideas.value = null
+        for (n in names) { val c = sanitize(n); if (c.isNotEmpty()) repo.db.addFolder(c, "") }
+        refresh()
+        analyzeAndSort()
     }
 
     // ---- Fotos verschieben / löschen -----------------------------------------------------------------------------
