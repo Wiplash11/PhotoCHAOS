@@ -214,7 +214,7 @@ class Repo(val ctx: Context) {
             all[t] = (all[t] ?: 0) + 1
             if (!alreadyThere(p, t)) fresh[t] = (fresh[t] ?: 0) + 1
         }
-        return all.filter { it.value > 0 || (it.key != DUP_ALBUM && it.key != BLUR_ALBUM) }.map { ExportItem(it.key, fresh[it.key] ?: 0, it.value) }
+        return all.filter { it.value > 0 || (it.key != DUP_ALBUM && it.key != BLUR_ALBUM) }.map { ExportItem(it.key, fresh[it.key] ?: 0, it.value) }.sortedWith(compareByDescending<ExportItem> { it.count > 0 }.thenByDescending { it.count })
     }
 
     /** Kopiert die Fotos der gewählten Ordner in normale Galerie-Ordner (Originale bleiben, Dateinamen und Aufnahmedatum unverändert, schon vorhandene Fotos werden übersprungen). */

@@ -503,7 +503,7 @@ fun ModelInstallScreen(vm: MainVM) {
 /** Export: alle Ordner zum Ankreuzen. Gewählte Ordner werden als ganz normale Galerie-Alben auf dem Handy angelegt. */
 @Composable
 fun ExportDialog(vm: MainVM, list: List<ExportItem>) {
-    val chosen = remember { mutableStateListOf<String>().apply { addAll(list.filter { it.total > 0 }.map { it.name }) } }
+    val chosen = remember { mutableStateListOf<String>().apply { addAll(list.filter { it.count > 0 }.map { it.name }) } }
     val total = list.filter { it.name in chosen }.sumOf { it.count }
     AlertDialog(
         onDismissRequest = { vm.closeExport() },
@@ -512,7 +512,7 @@ fun ExportDialog(vm: MainVM, list: List<ExportItem>) {
             Column {
                 Text("Kreuze die Ordner an, die als Album in deine Galerie sollen. Es werden Kopien angelegt (Pictures/<Ordnername>), mit den Original-Dateinamen. Deine Originale bleiben unverändert, schon vorhandene Fotos werden nicht doppelt kopiert.\n„neu“ = wird jetzt kopiert. „schon da“ = diese Fotos liegen schon im gleichnamigen Galerie-Album.", color = MUTED, fontSize = 12.sp)
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton({ chosen.clear(); chosen.addAll(list.filter { it.total > 0 }.map { it.name }) }) { Text("Alle") }
+                    TextButton({ chosen.clear(); chosen.addAll(list.filter { it.count > 0 }.map { it.name }) }) { Text("Alle neuen") }
                     TextButton({ chosen.clear() }) { Text("Keine") }
                 }
                 LazyColumn(Modifier.height(320.dp)) {
