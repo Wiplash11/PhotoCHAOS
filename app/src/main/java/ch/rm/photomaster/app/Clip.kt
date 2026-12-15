@@ -79,8 +79,10 @@ class ClipEngine(private val dir: File, private val db: Db) {
     fun close() { closeVision(); closeText() }
 
     /** ARGB-Pixel (EXIF-gedreht) -> normierter 512er-Vektor. */
-    @Synchronized fun encodeImage(argb: IntArray, w: Int, h: Int): FloatArray {
-        val x = ClipPreprocess.fromArgb(argb, w, h)
+    fun encodeImage(argb: IntArray, w: Int, h: Int): FloatArray = encodePrepared(ClipPreprocess.fromArgb(argb, w, h))
+
+    /** Fertig vorbereiteter Eingabe-Tensor (3x224x224) -> normierter 512er-Vektor. */
+    @Synchronized fun encodePrepared(x: FloatArray): FloatArray {
         val s = vision()
         var result = FloatArray(0)
         val t = OnnxTensor.createTensor(env, FloatBuffer.wrap(x), longArrayOf(1, 3, 224, 224))

@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.IntentSender
 import android.net.Uri
 import android.provider.MediaStore
+import ch.rm.photomaster.core.ClipPreprocess
 import ch.rm.photomaster.core.Data
 import ch.rm.photomaster.core.Dates
 import ch.rm.photomaster.core.Duplicates
@@ -16,12 +17,14 @@ import ch.rm.photomaster.core.PhotoEmb
 import ch.rm.photomaster.core.Scoring
 import ch.rm.photomaster.core.Tagger
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.util.Calendar
+import java.util.concurrent.Executors
 import java.util.Date
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -145,17 +148,36 @@ class Repo(val ctx: Context) {
         fill
     }
 
-    /** Analysiert alle Fotos, die noch nicht analysiert sind. false = abgebrochen. */
-    private fun analyzePending(clip: ClipEngine, progress: (Progress) -> Unit, cancelled: () -> Boolean): Boolean {
+    /** Analysiert alle Fotos, die noch nicht analysiert sind. false = abgebrochen. Vorbereiten (3 Kerne) und KI-Modell laufen gleichzeitig; das Ergebnis jedes Fotos ist dasselbe wie nacheinander. */
+    private suspend fun analyzePending(clip: ClipEngine, progress: (Progress) -> Unit, cancelled: () -> Boolean): Boolean = coroutineScope {
         val todo = db.pendingAnalysis()
-        for ((i, p) in todo.withIndex()) {
-            if (cancelled()) return false
-            progress(Progress("Foto ${i + 1} von ${todo.size} wird analysiert", i, todo.size))
-            try { analyseOne(clip, p.first, Uri.parse(p.second)) }
-            catch (e: Exception) { db.markError(p.first, "${e.javaClass.simpleName}: ${e.message}") }
-            catch (e: OutOfMemoryError) { db.markError(p.first, "Zu wenig Speicher für dieses Foto") }
-        }
-        return true
+        if (todo.isEmpty()) return@coroutineScope true
+        val pool = Executors.newFixedThreadPool(3)
+        val disp = pool.asCoroutineDispatcher()
+        try {
+            val chunks = todo.chunked(6)
+            suspend fun prep(ch: List<Pair<Long, String>>): List<Prepared> = coroutineScope {
+                ch.map { async(disp) { prepare(it.first, Uri.parse(it.second)) } }.awaitAll()
+            }
+            var next = async { prep(chunks[0]) }
+            var done = 0
+            for (k in chunks.indices) {
+                val cur = next.await()
+                if (k + 1 < chunks.size) next = async { prep(chunks[k + 1]) }
+                val ok = ArrayList<Pair<Long, Db.Analysis>>()
+                for (p in cur) {
+                    if (cancelled()) { db.saveAnalysisBatch(ok); next.cancel(); return@coroutineScope false }
+                    progress(Progress("Foto ${done + 1} von ${todo.size} wird analysiert", done, todo.size))
+                    if (p.x == null || p.build == null) db.markError(p.id, p.err ?: "Unbekannter Fehler")
+                    else try { ok.add(Pair(p.id, p.build.invoke(clip.encodePrepared(p.x)))) }
+                    catch (e: Exception) { db.markError(p.id, "${e.javaClass.simpleName}: ${e.message}") }
+                    catch (e: OutOfMemoryError) { db.markError(p.id, "Zu wenig Speicher für dieses Foto") }
+                    done++
+                }
+                db.saveAnalysisBatch(ok)
+            }
+            true
+        } finally { disp.close(); pool.shutdown() }
     }
 
     /** Nur analysieren (ohne Ordner): damit die KI danach Ordner vorschlagen kann. */
@@ -188,19 +210,26 @@ class Repo(val ctx: Context) {
         return themes + orte
     }
 
-    private fun analyseOne(clip: ClipEngine, id: Long, uri: Uri) {
+    /** Alles, was ohne das KI-Modell geht (Lesen, Dekodieren, Schärfe, Hash, Vorschaubild, GPS). Läuft parallel auf mehreren Kernen, während das Modell das vorige Foto rechnet. */
+    private class Prepared(val id: Long, val x: FloatArray?, val build: ((FloatArray) -> Db.Analysis)?, val err: String?)
+
+    private fun prepare(id: Long, uri: Uri): Prepared = try {
         val bytes = ImageLoader.readBytes(ctx.contentResolver, uri)
         val sha = ImageLoader.sha256(bytes)
         val (bmp, info) = ImageLoader.decode(bytes) ?: throw IllegalStateException("Format nicht lesbar")
         val argb = ImageLoader.pixels(bmp)
-        val emb = clip.encodeImage(argb, bmp.width, bmp.height)
+        val x = ClipPreprocess.fromArgb(argb, bmp.width, bmp.height)
         val small = ImageLoader.scaleLong(bmp, 800)
         val g = ImageLoader.gray(if (small === bmp) argb else ImageLoader.pixels(small))
         val q = ImageMetrics.quality(g, small.width, small.height)
         val ph = ImageMetrics.hex(ImageMetrics.phash(g, small.width, small.height))
         val thumb = ImageLoader.thumbBytes(bmp)
         val gps = ImageLoader.gps(bytes)
-        db.saveAnalysis(id, Db.Analysis(sha, info.third, info.first, info.second, ph, q.score, q.label, q.manual, q.motion, emb, thumb, gps?.first, gps?.second))
+        Prepared(id, x, { emb -> Db.Analysis(sha, info.third, info.first, info.second, ph, q.score, q.label, q.manual, q.motion, emb, thumb, gps?.first, gps?.second) }, null)
+    } catch (e: Exception) {
+        Prepared(id, null, null, "${e.javaClass.simpleName}: ${e.message}")
+    } catch (e: OutOfMemoryError) {
+        Prepared(id, null, null, "Zu wenig Speicher für dieses Foto")
     }
 
     fun findDuplicates() {

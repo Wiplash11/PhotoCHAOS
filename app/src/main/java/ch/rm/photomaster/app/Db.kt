@@ -105,6 +105,14 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "photomaster.db", null, 2) {
         writableDatabase.update("photos", v, "id=?", arrayOf(id.toString()))
     }
 
+    /** Viele Ergebnisse in einer einzigen Transaktion speichern (viel schneller als einzeln). */
+    fun saveAnalysisBatch(list: List<Pair<Long, Analysis>>) {
+        if (list.isEmpty()) return
+        val d = writableDatabase
+        d.beginTransaction()
+        try { for ((id, a) in list) saveAnalysis(id, a); d.setTransactionSuccessful() } finally { d.endTransaction() }
+    }
+
     fun markError(id: Long, msg: String) {
         val v = ContentValues().apply { put("error", msg); put("analyzed", 1) }
         writableDatabase.update("photos", v, "id=?", arrayOf(id.toString()))
