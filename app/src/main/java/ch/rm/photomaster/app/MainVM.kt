@@ -199,10 +199,18 @@ class MainVM(app: Application) : AndroidViewModel(app) {
 
     fun sortWhatsApp() {
         if (!modelsReady.value) { toast("Die KI-Modelle sind noch nicht installiert."); return }
-        val ids = photos.value.filter { repo.isWhatsApp(it) }.map { it.id }.toSet()
-        if (ids.isEmpty()) { toast("Keine WhatsApp-Bilder da. Lies sie zuerst über „Aus Galerie importieren“ ein."); return }
-        if (folders.value.isEmpty()) { toast("Lege zuerst Ordner an (✨ KI schlägt Ordner vor)."); return }
+        if (folders.value.none { !repo.isSourceName(it.name) }) { toast("Lege zuerst Ordner an (✨ KI schlägt Ordner vor)."); return }
         runJob {
+            // 1. neue WhatsApp-Bilder aus der Galerie einlesen (schon bekannte werden übersprungen)
+            val was = withContext(Dispatchers.IO) { repo.listAlbums().filter { it.rel.lowercase().contains("whatsapp") || it.name.lowercase().contains("whatsapp") }.map { it.name }.toSet() }
+            if (was.isNotEmpty()) repo.importAlbums(was) { progress.value = it }
+            // 2. Messenger-Ordner in der App auflösen, damit ihre Fotos mitverteilt werden
+            val released = HashSet<Long>()
+            withContext(Dispatchers.IO) { for (f in repo.db.folders()) if (repo.isSourceName(f.name)) released.addAll(repo.db.releaseFolder(f.name)) }
+            refresh()
+            val ids = (repo.db.photos().filter { repo.isWhatsApp(it) }.map { it.id } + released).toSet()
+            if (ids.isEmpty()) { toast("Keine WhatsApp-Bilder gefunden."); say("Ich habe keine WhatsApp-Bilder gefunden. Prüfe den Zugriff auf deine Fotos oder lies den WhatsApp-Ordner direkt ein."); return@runJob }
+            // 3. analysieren (auch gegen alle schon vorhandenen Fotos: Duplikate) und auf die Ordner verteilen
             repo.analyzeAndSort({ progress.value = it }, { cancelled })
             if (cancelled) { toast("Abgebrochen."); return@runJob }
             val wa = repo.db.photos().filter { it.id in ids }
@@ -212,9 +220,10 @@ class MainVM(app: Application) : AndroidViewModel(app) {
             val dup = wa.count { repo.exportTarget(it) == DUP_ALBUM }
             val blur = wa.count { repo.exportTarget(it) == BLUR_ALBUM }
             say("WhatsApp: ${wa.size} Bild(er) geprüft. ${r.copied} in deine Ordner kopiert (davon $dup nach „$DUP_ALBUM“, $blur nach „$BLUR_ALBUM“)." +
-                (if (left > 0) " $left blieben unsicher oder ohne Ordner und liegen weiter in WhatsApp." else "") +
+                (if (left > 0) " $left blieben unsicher und liegen weiter in WhatsApp." else "") +
                 (if (r.failed > 0) " ${r.failed} Fehler: ${r.firstError}" else ""))
             toast("${r.copied} WhatsApp-Bild(er) verteilt.")
+            refresh()
             if (r.copiedTo.isNotEmpty()) waOffer.value = WaOffer(r.copiedTo)
         }
     }
@@ -351,6 +360,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         say(r.text)
         when (r.kind) {
             "sort" -> analyzeAndSort()
+            "whatsapp" -> sortWhatsApp()
             "new_folder" -> r.payload?.let { n -> val clean = sanitize(n); if (clean.isNotEmpty() && addFolder(clean, "")) say("Ordner „$clean“ ist angelegt. Tippe auf „Automatisch analysieren & sortieren“.") }
             "filter", "year" -> { pendingFilter.value = if (r.kind == "year") "year:${r.payload}" else r.payload; pendingTab.value = 1 }
             "open_folder" -> { pendingOpenFolder.value = r.payload; pendingTab.value = 0 }

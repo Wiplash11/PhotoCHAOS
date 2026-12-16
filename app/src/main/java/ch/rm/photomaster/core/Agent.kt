@@ -9,7 +9,9 @@ object Agent {
     fun interpret(text: String, folders: List<String>, gaz: Gazetteer? = null): Reply {
         val t = text.trim()
         val low = t.lowercase()
-        if (t.isEmpty()) return Reply("Sag mir zum Beispiel: sortieren, scharf, unscharf, Duplikate, ohne Datum, 2024, neuer Ordner Fuß OP oder den Namen eines Ordners.")
+        if (t.isEmpty()) return Reply("Sag mir zum Beispiel: WhatsApp-Bilder analysieren, sortieren, scharf, unscharf, Duplikate, ohne Datum, 2024, neuer Ordner Fuß OP oder den Namen eines Ordners.")
+        if (low.contains("whatsapp") && !Regex("neuer?\\s+ordner|ordner\\s+anlegen|lege\\s|zeige|öffne|oeffne").containsMatchIn(low))
+            return Reply("Ich lese die neuen WhatsApp-Bilder ein, analysiere sie und verteile sie auf deine vorhandenen Ordner. Doppelte kommen nach „Duplikate“.", "whatsapp")
         if (low in setOf("sortieren", "analysieren", "alles sortieren", "starten")) return Reply("Ich starte die automatische Analyse.", "sort")
         if (low in setOf("scharf", "schärfe", "scharfe")) return Reply("Zeige scharfe Fotos.", "filter", "sharp")
         if (low in setOf("unscharf", "verwackelt", "unscharfe", "stark unscharf", "schlecht")) return Reply("Zeige unscharfe Fotos.", "filter", "blurry")
