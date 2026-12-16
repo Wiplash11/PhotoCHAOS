@@ -291,7 +291,7 @@ class Repo(val ctx: Context) {
 
     fun tagAll(): Map<String, Int> {
         val clip = engine()
-        val folders: List<FolderDef> = db.folders()
+        val folders: List<FolderDef> = db.folders().filter { !isSourceName(it.name) }   // Messenger-Ordner (WhatsApp ...) sind Quellen: dorthin sortiert die KI nichts
         val embs = db.embeddings()
         val out = Tagger.tag(embs, folders, clip.textEncoder, onlyOwn = true, gaz = gazetteer())
         db.saveTags(out.results.map { Triple(it.id, tagsJson(it.tags), Pair(it.category, it.conf.toDouble())) })
@@ -301,6 +301,8 @@ class Repo(val ctx: Context) {
 
     // ---- Auf dem Handy speichern / löschen ---------------------------------------------------------------------
     /** In welchen Galerie-Ordner ein Foto beim Export kommt: stark unscharfe -> "Fotos unscharf", überzählige Duplikate -> "Duplikate", sonst sein Ordner. */
+    fun isSourceName(n: String): Boolean = listOf("whatsapp", "telegram", "signal", "messenger").any { n.lowercase().contains(it) }
+
     fun isWhatsApp(p: Photo): Boolean = p.bucket?.lowercase()?.contains("whatsapp") == true
 
     fun exportTarget(p: Photo): String? {

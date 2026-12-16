@@ -156,6 +156,35 @@ fun HomeTab(vm: MainVM, photos: List<Photo>, folders: List<ch.rm.photomaster.cor
             }
         }
         item {
+            val plan by vm.plan.collectAsState()
+            var sel by remember { mutableStateOf(setOf<String>()) }
+            val shown = plan.filter { it.total > 0 }
+            val b = busy
+            if (shown.isNotEmpty()) Column {
+                SectionTitle("IN DEINE GALERIE ÜBERTRAGEN")
+                Text("Markiere die Ordner, die als Alben in die Galerie deines Handys kommen sollen. Es werden Kopien angelegt, die Originale bleiben.", color = MUTED, fontSize = 12.sp)
+                for (x in shown) {
+                    val on = x.name in sel
+                    val col = if (x.name == DUP_ALBUM || x.name == BLUR_ALBUM) MUTED else folderColor(x.name)
+                    Row(Modifier.fillMaxWidth().clickable { sel = if (on) sel - x.name else sel + x.name }, verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(on, { sel = if (it) sel + x.name else sel - x.name })
+                        Column(Modifier.weight(1f)) {
+                            Text(x.name.split("/").last(), fontWeight = FontWeight.Bold, color = col)
+                            Text(if (x.count > 0) "${x.count} neu · ${x.total} gesamt" else "${x.total} schon in der Galerie", color = MUTED, fontSize = 12.sp)
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton({ sel = shown.filter { it.count > 0 }.map { it.name }.toSet() }) { Text("Alle neuen") }
+                    TextButton({ sel = emptySet() }) { Text("Keine") }
+                }
+                Button({ vm.saveSorted(sel); sel = emptySet() }, Modifier.fillMaxWidth().height(50.dp), enabled = sel.isNotEmpty() && b == null) {
+                    Text(if (sel.isEmpty()) "Ordner markieren" else "${sel.size} markierte Ordner in die Galerie übertragen", fontWeight = FontWeight.Bold)
+                }
+                Spacer(10)
+            }
+        }
+        item {
             Column {
                 val places by vm.places.collectAsState()
                 val have = folders.map { it.name.lowercase() }.toSet()
@@ -319,6 +348,10 @@ fun FolderScreen(vm: MainVM, name: String, photos: List<Photo>, folderNames: Lis
             Column(Modifier.weight(1f)) {
                 Text(name.split("/").last(), fontWeight = FontWeight.Bold, fontSize = 18.sp)
                 Text("${list.size} Foto(s)", color = MUTED, fontSize = 12.sp)
+            }
+            if (vm.repo.isSourceName(name) && list.isNotEmpty()) {
+                val busy by vm.progress.collectAsState()
+                Button({ vm.sortOutFolder(name) }, enabled = busy == null, colors = ButtonDefaults.buttonColors(containerColor = ACCENT)) { Text("Sortieren", fontWeight = FontWeight.Bold) }
             }
         }
     }, emptyText = "In diesem Ordner liegen noch keine Fotos.")

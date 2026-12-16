@@ -268,6 +268,20 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "photomaster.db", null, 2) {
         writableDatabase.execSQL("UPDATE photos SET category=(SELECT folder FROM manual WHERE photo_id=photos.id) WHERE id IN (SELECT photo_id FROM manual WHERE folder IN (SELECT name FROM folders))")
     }
 
+    /** Löst die manuelle Zuordnung eines Ordners auf (Fotos liegen wieder auf dem Stapel) und gibt ihre Ids zurück. Nichts wird gelöscht. */
+    fun releaseFolder(name: String): List<Long> {
+        val ids = ArrayList<Long>()
+        readableDatabase.rawQuery("SELECT id FROM photos WHERE category=?", arrayOf(name)).use { while (it.moveToNext()) ids.add(it.getLong(0)) }
+        val d = writableDatabase
+        d.beginTransaction()
+        try {
+            d.execSQL("DELETE FROM manual WHERE folder=?", arrayOf<Any>(name))
+            d.execSQL("UPDATE photos SET category=NULL, conf=0 WHERE category=?", arrayOf<Any>(name))
+            d.setTransactionSuccessful()
+        } finally { d.endTransaction() }
+        return ids
+    }
+
     /** Foto zeigt nach dem Kopieren auf die neue Datei im Galerie-Ordner (Analyse, Ordner und Duplikat-Info bleiben). */
     fun repointPhoto(id: Long, uri: String, bucket: String) {
         writableDatabase.execSQL("UPDATE photos SET uri=?, bucket=? WHERE id=?", arrayOf<Any>(uri, bucket, id))

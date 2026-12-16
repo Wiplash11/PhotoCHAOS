@@ -49,11 +49,14 @@ class MainVM(app: Application) : AndroidViewModel(app) {
 
     init { refresh(); if (!modelsReady.value) installModels(); viewModelScope.launch(Dispatchers.IO) { repo.gazetteer() } }
 
+    val plan = MutableStateFlow<List<ExportItem>>(emptyList())
+
     fun refresh() {
         viewModelScope.launch(Dispatchers.IO) {
             val p = repo.db.photos(); val f = repo.db.folders()
             photos.value = p; folders.value = f
             places.value = try { repo.db.placeCounts(repo.gazetteer()) } catch (e: Exception) { emptyList() }
+            plan.value = try { repo.exportPlan() } catch (e: Exception) { emptyList() }
         }
     }
 
@@ -167,6 +170,26 @@ class MainVM(app: Application) : AndroidViewModel(app) {
                 toast("Fertig. $total Foto(s) in deine Ordner sortiert."); say(txt)
                 openExport()        // gleich anbieten: die KI-Ordnerstruktur in die Galerie exportieren (alle Ordner mit neuen Fotos sind vorgewählt)
             }
+        }
+    }
+
+    /** Ordner „WhatsApp …“ aufklicken -> Sortieren: die Fotos werden aus dem Ordner gelöst und auf deine anderen Ordner verteilt. Doppelte -> „Duplikate“, unscharfe -> „Fotos unscharf“. */
+    fun sortOutFolder(name: String) {
+        if (!modelsReady.value) { toast("Die KI-Modelle sind noch nicht installiert."); return }
+        if (folders.value.none { !repo.isSourceName(it.name) }) { toast("Lege zuerst andere Ordner an (✨ KI schlägt Ordner vor)."); return }
+        runJob {
+            val ids = withContext(Dispatchers.IO) { repo.db.releaseFolder(name) }.toSet()
+            if (ids.isEmpty()) { toast("In „$name“ liegen keine Fotos."); return@runJob }
+            refresh()
+            repo.analyzeAndSort({ progress.value = it }, { cancelled })
+            if (cancelled) { toast("Abgebrochen."); return@runJob }
+            val after = repo.db.photos().filter { it.id in ids }
+            val by = after.groupingBy { repo.exportTarget(it) }.eachCount()
+            val parts = by.entries.filter { it.key != null }.sortedByDescending { it.value }.joinToString(", ") { "${it.key!!.split("/").last()} ${it.value}" }
+            val left = by[null] ?: 0
+            say("„$name“ aufgelöst: ${after.size} Foto(s) geprüft. $parts." + (if (left > 0) " $left blieben unsicher (Stapel/Unsicher)." else "") + " Unten kannst du die Ordner markieren und in deine Galerie übertragen.")
+            toast("${after.size} Foto(s) aus „$name“ verteilt.")
+            refresh()
         }
     }
 
