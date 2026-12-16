@@ -328,7 +328,7 @@ class Repo(val ctx: Context) {
     }
 
     /** Kopiert die Fotos der gewählten Ordner in normale Galerie-Ordner (Originale bleiben, Dateinamen und Aufnahmedatum unverändert, schon vorhandene Fotos werden übersprungen). */
-    suspend fun saveSorted(names: Set<String>, progress: (Progress) -> Unit, onlyIds: Set<Long>? = null): ExportResult = withContext(Dispatchers.IO) {
+    suspend fun saveSorted(names: Set<String>, onlyIds: Set<Long>? = null, progress: (Progress) -> Unit): ExportResult = withContext(Dispatchers.IO) {
         val lower = names.map { it.lowercase() }.toSet()
         var already = 0
         val list = ArrayList<Pair<Photo, String>>()

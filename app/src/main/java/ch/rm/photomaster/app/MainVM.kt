@@ -185,7 +185,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
             val wa = repo.db.photos().filter { it.id in ids }
             val targets = wa.mapNotNull { repo.exportTarget(it) }.toSet()
             val left = wa.count { repo.exportTarget(it) == null }
-            val r = repo.saveSorted(targets, { progress.value = it }, ids)
+            val r = repo.saveSorted(targets, ids) { progress.value = it }
             val dup = wa.count { repo.exportTarget(it) == DUP_ALBUM }
             val blur = wa.count { repo.exportTarget(it) == BLUR_ALBUM }
             say("WhatsApp: ${wa.size} Bild(er) geprüft. ${r.copied} in deine Ordner kopiert (davon $dup nach „$DUP_ALBUM“, $blur nach „$BLUR_ALBUM“)." +
