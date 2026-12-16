@@ -97,6 +97,7 @@ fun HomeTab(vm: MainVM, photos: List<Photo>, folders: List<ch.rm.photomaster.cor
     val busy by vm.progress.collectAsState()
     var newDlg by remember { mutableStateOf(false) }
     var delDlg by remember { mutableStateOf(false) }
+    var splitDlg by remember { mutableStateOf(false) }
     val pile = photos.filter { it.category == null && it.error == null }
     val counts = photos.groupingBy { it.category }.eachCount()
 
@@ -223,6 +224,8 @@ fun HomeTab(vm: MainVM, photos: List<Photo>, folders: List<ch.rm.photomaster.cor
                 }
             } else {
                 OutlinedButton({ vm.suggestIdeas() }, Modifier.fillMaxWidth().height(50.dp).padding(bottom = 8.dp)) { Text("✨ KI schlägt Ordner vor", fontWeight = FontWeight.Bold) }
+                if (folders.any { vm.repo.isSourceName(it.name) } && folders.size >= 2)
+                    OutlinedButton({ splitDlg = true }, Modifier.fillMaxWidth().height(50.dp).padding(bottom = 8.dp)) { Text("📂 Ordner aufteilen (WhatsApp, Duplikate …)", fontWeight = FontWeight.Bold) }
                 Button({ vm.analyzeAndSort() }, Modifier.fillMaxWidth().height(54.dp), colors = ButtonDefaults.buttonColors(containerColor = ACCENT)) {
                     Text("Automatisch analysieren & sortieren", fontWeight = FontWeight.Bold)
                 }
@@ -234,6 +237,7 @@ fun HomeTab(vm: MainVM, photos: List<Photo>, folders: List<ch.rm.photomaster.cor
         }
     }
     if (newDlg) NewFolderDialog(gaz = vm.repo.gazetteerIfLoaded(), onDismiss = { newDlg = false }, onCreate = { n, k -> if (vm.addFolder(n, k)) newDlg = false })
+    if (splitDlg) SplitDialog(vm, folders.map { it.name }, counts) { splitDlg = false }
     if (delDlg) DeleteFolderDialog(folders.map { it.name }, onDismiss = { delDlg = false }, onDelete = { vm.deleteFolder(it); delDlg = false })
 }
 
@@ -261,6 +265,38 @@ fun WhatsAppChip(count: Int, onMove: (androidx.compose.ui.geometry.Offset) -> Un
             }
             .padding(horizontal = 16.dp, vertical = 12.dp),
     ) { Text("💬 WhatsApp-Bilder · $count", fontWeight = FontWeight.Bold) }
+}
+
+/** Quell-Ordner und Ziel-Ordner wählen. Vorauswahl: WhatsApp/Duplikate als Quelle, alle anderen Ordner als Ziel. */
+@Composable
+fun SplitDialog(vm: MainVM, names: List<String>, counts: Map<String?, Int>, onDismiss: () -> Unit) {
+    val src = remember { mutableStateListOf<String>().apply { addAll(names.filter { vm.repo.isSourceName(it) }) } }
+    val dst = remember { mutableStateListOf<String>().apply { addAll(names.filter { !vm.repo.isSourceName(it) }) } }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Ordner aufteilen") },
+        text = {
+            Column {
+                Text("Quelle: Die KI analysiert diese Ordner. Doppelte bleiben in „Duplikate“, alle anderen Fotos kommen in die Ziel-Ordner, zu denen sie passen. Die Originale bleiben unberührt.", color = MUTED, fontSize = 12.sp)
+                Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                    Text("Ordner", Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("Quelle", Modifier.width(62.dp), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("Ziel", Modifier.width(62.dp), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+                LazyColumn(Modifier.height(300.dp)) {
+                    items(names) { n ->
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Text("${n.split("/").last()} (${counts[n] ?: 0})", Modifier.weight(1f), fontSize = 14.sp)
+                            Checkbox(n in src, { if (it) { src.add(n); dst.remove(n) } else src.remove(n) }, Modifier.width(62.dp))
+                            Checkbox(n in dst, { if (it) { dst.add(n); src.remove(n) } else dst.remove(n) }, Modifier.width(62.dp))
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton({ vm.sortFolders(src.toSet(), dst.toSet()); onDismiss() }, enabled = src.isNotEmpty() && dst.isNotEmpty()) { Text("Analysieren & aufteilen") } },
+        dismissButton = { TextButton(onDismiss) { Text("Abbrechen") } },
+    )
 }
 
 @Composable

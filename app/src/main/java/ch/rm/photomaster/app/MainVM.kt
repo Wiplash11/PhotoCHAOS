@@ -173,22 +173,37 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Ordner „WhatsApp …“ aufklicken -> Sortieren: die Fotos werden aus dem Ordner gelöst und auf deine anderen Ordner verteilt. Doppelte -> „Duplikate“, unscharfe -> „Fotos unscharf“. */
-    fun sortOutFolder(name: String) {
+    /** Echte Duplikate bleiben im App-Ordner „Duplikate“ (falls es ihn gibt). */
+    private fun parkDuplicates(ids: Set<Long>) {
+        val dupFolder = repo.db.folders().firstOrNull { it.name.trim().equals(DUP_ALBUM, true) } ?: return
+        val dups = repo.db.photos().filter { it.id in ids && it.dupGroup > 0 && !it.dupBest }.map { it.id }
+        if (dups.isNotEmpty()) repo.db.assign(dups, dupFolder.name)
+    }
+
+    fun defaultTargets(sources: Set<String>): Set<String> = folders.value.map { it.name }.filter { it !in sources && !repo.isSourceName(it) }.toSet()
+
+    fun sortOutFolder(name: String) = sortFolders(setOf(name), defaultTargets(setOf(name)))
+
+    /** Quell-Ordner (z. B. WhatsApp Images, Duplikate) analysieren: Duplikate werden verglichen und bleiben in „Duplikate“, alle anderen Fotos kommen in die gewählten Ziel-Ordner. */
+    fun sortFolders(sources: Set<String>, targets: Set<String>) {
         if (!modelsReady.value) { toast("Die KI-Modelle sind noch nicht installiert."); return }
-        if (folders.value.none { !repo.isSourceName(it.name) }) { toast("Lege zuerst andere Ordner an (✨ KI schlägt Ordner vor)."); return }
+        if (targets.isEmpty()) { toast("Wähle mindestens einen Ziel-Ordner."); return }
+        if (sources.isEmpty()) { toast("Wähle mindestens einen Quell-Ordner."); return }
         runJob {
-            val ids = withContext(Dispatchers.IO) { repo.db.releaseFolder(name) }.toSet()
-            if (ids.isEmpty()) { toast("In „$name“ liegen keine Fotos."); return@runJob }
+            val ids = HashSet<Long>()
+            withContext(Dispatchers.IO) { for (n in sources) ids.addAll(repo.db.releaseFolder(n)) }
+            if (ids.isEmpty()) { toast("In den gewählten Ordnern liegen keine Fotos."); return@runJob }
             refresh()
-            repo.analyzeAndSort({ progress.value = it }, { cancelled })
+            repo.analyzeAndSort({ progress.value = it }, { cancelled }, targets, ids)
             if (cancelled) { toast("Abgebrochen."); return@runJob }
+            withContext(Dispatchers.IO) { parkDuplicates(ids) }
             val after = repo.db.photos().filter { it.id in ids }
-            val by = after.groupingBy { repo.exportTarget(it) }.eachCount()
-            val parts = by.entries.filter { it.key != null }.sortedByDescending { it.value }.joinToString(", ") { "${it.key!!.split("/").last()} ${it.value}" }
-            val left = by[null] ?: 0
-            say("„$name“ aufgelöst: ${after.size} Foto(s) geprüft. $parts." + (if (left > 0) " $left blieben unsicher (Stapel/Unsicher)." else "") + " Unten kannst du die Ordner markieren und in deine Galerie übertragen.")
-            toast("${after.size} Foto(s) aus „$name“ verteilt.")
+            val dups = after.count { it.dupGroup > 0 && !it.dupBest }
+            val by = after.filter { !(it.dupGroup > 0 && !it.dupBest) }.groupingBy { it.category }.eachCount()
+            val parts = by.entries.filter { it.key != null && it.key != UNASSIGNED }.sortedByDescending { it.value }.joinToString(", ") { "${it.key!!.split("/").last()} ${it.value}" }
+            val left = by[UNASSIGNED] ?: 0
+            say("${after.size} Foto(s) aus ${sources.joinToString(", ") { "„$it“" }} geprüft. Duplikate (bleiben in „$DUP_ALBUM“): $dups. Verteilt: ${parts.ifEmpty { "nichts" }}." + (if (left > 0) " $left passen zu keinem gewählten Ordner (Unsicher)." else "") + " Unten kannst du die Ordner markieren und in deine Galerie übertragen.")
+            toast("${after.size} Foto(s) geprüft, $dups Duplikate.")
             refresh()
         }
     }
@@ -206,13 +221,14 @@ class MainVM(app: Application) : AndroidViewModel(app) {
             if (was.isNotEmpty()) repo.importAlbums(was) { progress.value = it }
             // 2. Messenger-Ordner in der App auflösen, damit ihre Fotos mitverteilt werden
             val released = HashSet<Long>()
-            withContext(Dispatchers.IO) { for (f in repo.db.folders()) if (repo.isSourceName(f.name)) released.addAll(repo.db.releaseFolder(f.name)) }
+            withContext(Dispatchers.IO) { for (f in repo.db.folders()) if (repo.isMessengerName(f.name)) released.addAll(repo.db.releaseFolder(f.name)) }
             refresh()
             val ids = (repo.db.photos().filter { repo.isWhatsApp(it) }.map { it.id } + released).toSet()
             if (ids.isEmpty()) { toast("Keine WhatsApp-Bilder gefunden."); say("Ich habe keine WhatsApp-Bilder gefunden. Prüfe den Zugriff auf deine Fotos oder lies den WhatsApp-Ordner direkt ein."); return@runJob }
             // 3. analysieren (auch gegen alle schon vorhandenen Fotos: Duplikate) und auf die Ordner verteilen
             repo.analyzeAndSort({ progress.value = it }, { cancelled })
             if (cancelled) { toast("Abgebrochen."); return@runJob }
+            withContext(Dispatchers.IO) { parkDuplicates(ids) }
             val wa = repo.db.photos().filter { it.id in ids }
             val targets = wa.mapNotNull { repo.exportTarget(it) }.toSet()
             val left = wa.count { repo.exportTarget(it) == null }

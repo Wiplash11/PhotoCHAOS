@@ -174,7 +174,7 @@ class Repo(val ctx: Context) {
 
     // ---- Analyse + Sortieren -----------------------------------------------------------------------------------
     /** Kompletter Ablauf: Fotos analysieren -> Duplikate -> Motive erkennen und in DEINE Ordner sortieren. */
-    suspend fun analyzeAndSort(progress: (Progress) -> Unit, cancelled: () -> Boolean): Map<String, Int> = withContext(Dispatchers.Default) {
+    suspend fun analyzeAndSort(progress: (Progress) -> Unit, cancelled: () -> Boolean, allowed: Set<String>? = null, srcIds: Set<Long> = emptySet()): Map<String, Int> = withContext(Dispatchers.Default) {
         val clip = engine()
         if (!analyzePending(clip, progress, cancelled)) { clip.closeVision(); return@withContext emptyMap() }
         progress(Progress("Duplikate werden gesucht …", 0, 1))
@@ -182,7 +182,7 @@ class Repo(val ctx: Context) {
         findDuplicates()
         if (cancelled()) return@withContext emptyMap()
         progress(Progress("Motive werden erkannt und in deine Ordner sortiert …", 0, 1))
-        val fill = tagAll()
+        val fill = tagAll(allowed, srcIds)
         clip.closeText()
         progress(Progress("Fertig", 1, 1))
         fill
@@ -289,19 +289,26 @@ class Repo(val ctx: Context) {
         return a.toString()
     }
 
-    fun tagAll(): Map<String, Int> {
+    /** allowed/srcIds: Fotos aus den gewählten Quell-Ordnern dürfen nur in die gewählten Ziel-Ordner (sonst „Unsicher“). Der KI-Filter selbst bleibt unverändert. */
+    fun tagAll(allowed: Set<String>? = null, srcIds: Set<Long> = emptySet()): Map<String, Int> {
         val clip = engine()
         val folders: List<FolderDef> = db.folders().filter { !isSourceName(it.name) }   // Messenger-Ordner (WhatsApp ...) sind Quellen: dorthin sortiert die KI nichts
         val embs = db.embeddings()
         val out = Tagger.tag(embs, folders, clip.textEncoder, onlyOwn = true, gaz = gazetteer())
-        db.saveTags(out.results.map { Triple(it.id, tagsJson(it.tags), Pair(it.category, it.conf.toDouble())) })
+        val low = allowed?.map { it.lowercase() }?.toSet()
+        db.saveTags(out.results.map {
+            val cat = if (low != null && it.id in srcIds && it.category != UNASSIGNED && it.category.lowercase() !in low) UNASSIGNED else it.category
+            Triple(it.id, tagsJson(it.tags), Pair(cat, it.conf.toDouble()))
+        })
         db.applyManual()
         return out.fill
     }
 
     // ---- Auf dem Handy speichern / löschen ---------------------------------------------------------------------
     /** In welchen Galerie-Ordner ein Foto beim Export kommt: stark unscharfe -> "Fotos unscharf", überzählige Duplikate -> "Duplikate", sonst sein Ordner. */
-    fun isSourceName(n: String): Boolean = listOf("whatsapp", "telegram", "signal", "messenger").any { n.lowercase().contains(it) }
+    fun isMessengerName(n: String): Boolean = listOf("whatsapp", "telegram", "signal", "messenger").any { n.lowercase().contains(it) }
+    /** Quell-Ordner: Messenger und „Duplikate“. Dorthin sortiert die KI von selbst nichts; ihre Fotos werden beim Sortieren auf die anderen Ordner verteilt. */
+    fun isSourceName(n: String): Boolean = isMessengerName(n) || n.trim().equals(DUP_ALBUM, true)
 
     fun isWhatsApp(p: Photo): Boolean = p.bucket?.lowercase()?.contains("whatsapp") == true
 
