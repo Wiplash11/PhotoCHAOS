@@ -2,6 +2,14 @@
 
 package ch.rm.photomaster.app
 
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.zIndex
 import android.content.Intent
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -92,6 +100,9 @@ fun HomeTab(vm: MainVM, photos: List<Photo>, folders: List<ch.rm.photomaster.cor
     val pile = photos.filter { it.category == null && it.error == null }
     val counts = photos.groupingBy { it.category }.eachCount()
 
+    var dropRect by remember { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
+    var hoverDrop by remember { mutableStateOf(false) }
+    val waCount = photos.count { vm.repo.isWhatsApp(it) }
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(0.dp)) {
         item {
             if (photos.isEmpty()) {
@@ -108,7 +119,10 @@ fun HomeTab(vm: MainVM, photos: List<Photo>, folders: List<ch.rm.photomaster.cor
                     }
                 }
             } else {
-                Column(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.fillMaxWidth().padding(top = 8.dp)
+                    .onGloballyPositioned { dropRect = it.boundsInRoot() }
+                    .then(if (hoverDrop) Modifier.border(2.dp, ACCENT, RoundedCornerShape(16.dp)) else Modifier), horizontalAlignment = Alignment.CenterHorizontally) {
+                    if (hoverDrop) Text("Hier loslassen: WhatsApp wird verteilt", color = ACCENT, fontWeight = FontWeight.Bold)
                     if (pile.isNotEmpty()) {
                         Pile(vm, pile.map { it.id })
                         Text("Dein Fotostapel – wartet auf Sortierung", color = MUTED, fontSize = 13.sp)
@@ -146,6 +160,13 @@ fun HomeTab(vm: MainVM, photos: List<Photo>, folders: List<ch.rm.photomaster.cor
                 val places by vm.places.collectAsState()
                 val have = folders.map { it.name.lowercase() }.toSet()
                 val offer = places.filter { it.first.lowercase() !in have }.take(12)
+                if (waCount > 0) {
+                    SectionTitle("QUELLEN")
+                    Text("Zieh „WhatsApp-Bilder“ nach oben auf den Stapel (oder tippe darauf). Die KI verteilt sie auf deine Ordner, sortiert Duplikate und unscharfe Bilder aus.", color = MUTED, fontSize = 12.sp)
+                    Spacer(6)
+                    WhatsAppChip(waCount, { r -> val hit = dropRect.contains(r); if (hit != hoverDrop) hoverDrop = hit }, { r -> hoverDrop = false; if (dropRect.contains(r)) vm.sortWhatsApp() }, { vm.sortWhatsApp() })
+                    Spacer(10)
+                }
                 if (offer.isNotEmpty()) {
                     SectionTitle("ORTE AUS DEINEN FOTOS")
                     Text("Aus den GPS-Daten deiner Fotos erkannt. Tippe auf einen Ort, dann legt PhotoChaos dafür einen Ordner an.", color = MUTED, fontSize = 12.sp)
@@ -185,6 +206,32 @@ fun HomeTab(vm: MainVM, photos: List<Photo>, folders: List<ch.rm.photomaster.cor
     }
     if (newDlg) NewFolderDialog(gaz = vm.repo.gazetteerIfLoaded(), onDismiss = { newDlg = false }, onCreate = { n, k -> if (vm.addFolder(n, k)) newDlg = false })
     if (delDlg) DeleteFolderDialog(folders.map { it.name }, onDismiss = { delDlg = false }, onDelete = { vm.deleteFolder(it); delDlg = false })
+}
+
+/** Chip, den man auf den Stapel ziehen kann (Drag and Drop) oder antippen. */
+@Composable
+fun WhatsAppChip(count: Int, onMove: (androidx.compose.ui.geometry.Offset) -> Unit, onDrop: (androidx.compose.ui.geometry.Offset) -> Unit, onTap: () -> Unit) {
+    var origin by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    var drag by remember { mutableStateOf(androidx.compose.ui.geometry.Offset.Zero) }
+    var dragging by remember { mutableStateOf(false) }
+    Box(
+        Modifier
+            .onGloballyPositioned { origin = it.positionInRoot() + androidx.compose.ui.geometry.Offset(it.size.width / 2f, it.size.height / 2f) }
+            .offset { androidx.compose.ui.unit.IntOffset(drag.x.toInt(), drag.y.toInt()) }
+            .zIndex(if (dragging) 10f else 0f)
+            .clip(RoundedCornerShape(24.dp))
+            .background(if (dragging) ACCENT else CARD)
+            .clickable(onClick = onTap)
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragStart = { dragging = true },
+                    onDrag = { c, d -> c.consume(); drag += d; onMove(origin + drag) },
+                    onDragEnd = { val p = origin + drag; dragging = false; drag = androidx.compose.ui.geometry.Offset.Zero; onDrop(p) },
+                    onDragCancel = { dragging = false; drag = androidx.compose.ui.geometry.Offset.Zero },
+                )
+            }
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+    ) { Text("💬 WhatsApp-Bilder · $count", fontWeight = FontWeight.Bold) }
 }
 
 @Composable

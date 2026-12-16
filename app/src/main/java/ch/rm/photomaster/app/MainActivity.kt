@@ -170,6 +170,16 @@ fun Root(vm: MainVM) {
         }
     }
     if (albums) AlbumDialog(vm, { albums = false }, { albums = false; treePicker.launch(null) })
+    val wa by vm.waOffer.collectAsState()
+    wa?.let { o ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { vm.keepWhatsApp() },
+            title = { androidx.compose.material3.Text("WhatsApp-Ordner leeren?") },
+            text = { androidx.compose.material3.Text("${o.copied.size} Bild(er) liegen jetzt sicher kopiert in deinen Ordnern. Soll ich die Originale aus dem WhatsApp-Ordner entfernen, damit er leer ist? Android fragt dafür noch einmal nach. Wenn du „Behalten“ wählst, bleibt alles unverändert.") },
+            confirmButton = { androidx.compose.material3.TextButton({ vm.confirmEmptyWhatsApp() }) { androidx.compose.material3.Text("Originale entfernen") } },
+            dismissButton = { androidx.compose.material3.TextButton({ vm.keepWhatsApp() }) { androidx.compose.material3.Text("Behalten") } },
+        )
+    }
     exportItems?.let { ExportDialog(vm, it) }
     ideaList?.let { IdeasDialog(vm, it) }
 }

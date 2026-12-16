@@ -35,7 +35,7 @@ const val DUP_ALBUM = "Duplikate"
 const val BLUR_ALBUM = "Fotos unscharf"
 class FolderIdea(val name: String, val count: Int, val kind: String)
 class ExportItem(val name: String, val count: Int, val total: Int)
-class ExportResult(val copied: Int, val already: Int, val failed: Int, val firstError: String?)
+class ExportResult(val copied: Int, val already: Int, val failed: Int, val firstError: String?, val copiedTo: Map<Long, Pair<String, String>> = emptyMap())   // id -> (neue Uri, Zielordner)
 
 data class Album(val name: String, val count: Int, val rel: String)
 
@@ -90,7 +90,7 @@ class Repo(val ctx: Context) {
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             arrayOf(
                 MediaStore.Images.Media._ID, MediaStore.Images.Media.DISPLAY_NAME, MediaStore.Images.Media.SIZE, MediaStore.Images.Media.DATE_TAKEN,
-                MediaStore.Images.Media.WIDTH, MediaStore.Images.Media.HEIGHT, MediaStore.Images.Media.BUCKET_DISPLAY_NAME,
+                MediaStore.Images.Media.WIDTH, MediaStore.Images.Media.HEIGHT, MediaStore.Images.Media.BUCKET_DISPLAY_NAME, MediaStore.Images.Media.RELATIVE_PATH,
             ),
             sel.toString(), args.toTypedArray(), "${MediaStore.Images.Media.DATE_TAKEN} DESC",
         )?.use { c ->
@@ -100,7 +100,7 @@ class Repo(val ctx: Context) {
                 val name = c.getString(1) ?: "foto"
                 val taken = c.getLong(3)
                 val date = if (taken > 0) dayFmt.format(Date(taken)).takeIf { it.substring(0, 4).toInt() in 1990..(year + 1) } else Dates.fromFilename(name, year)
-                rows.add(Row(uri, name, c.getLong(2), date, c.getInt(4), c.getInt(5), c.getString(6)))
+                rows.add(Row(uri, name, c.getLong(2), date, c.getInt(4), c.getInt(5), (c.getString(6) ?: "").let { b -> if ((c.getString(7) ?: "").lowercase().contains("whatsapp") && !b.lowercase().contains("whatsapp")) "WhatsApp" else b }))
             }
         }
         var done = 0
@@ -301,7 +301,9 @@ class Repo(val ctx: Context) {
 
     // ---- Auf dem Handy speichern / löschen ---------------------------------------------------------------------
     /** In welchen Galerie-Ordner ein Foto beim Export kommt: stark unscharfe -> "Fotos unscharf", überzählige Duplikate -> "Duplikate", sonst sein Ordner. */
-    private fun exportTarget(p: Photo): String? {
+    fun isWhatsApp(p: Photo): Boolean = p.bucket?.lowercase()?.contains("whatsapp") == true
+
+    fun exportTarget(p: Photo): String? {
         if (p.error != null) return null
         if (p.sharpLabel == "stark_unscharf" && !p.manualQ) return BLUR_ALBUM
         if (p.dupGroup > 0 && !p.dupBest) return DUP_ALBUM
@@ -326,11 +328,12 @@ class Repo(val ctx: Context) {
     }
 
     /** Kopiert die Fotos der gewählten Ordner in normale Galerie-Ordner (Originale bleiben, Dateinamen und Aufnahmedatum unverändert, schon vorhandene Fotos werden übersprungen). */
-    suspend fun saveSorted(names: Set<String>, progress: (Progress) -> Unit): ExportResult = withContext(Dispatchers.IO) {
+    suspend fun saveSorted(names: Set<String>, progress: (Progress) -> Unit, onlyIds: Set<Long>? = null): ExportResult = withContext(Dispatchers.IO) {
         val lower = names.map { it.lowercase() }.toSet()
         var already = 0
         val list = ArrayList<Pair<Photo, String>>()
         for (p in db.photos()) {
+            if (onlyIds != null && p.id !in onlyIds) continue
             val t = exportTarget(p) ?: continue
             if (t.lowercase() !in lower) continue
             if (alreadyThere(p, t)) already++ else list.add(Pair(p, t))
@@ -339,6 +342,7 @@ class Repo(val ctx: Context) {
         var n = 0
         var failed = 0
         var firstError: String? = null
+        val copiedTo = LinkedHashMap<Long, Pair<String, String>>()
         for ((i, pt) in list.withIndex()) {
             val (p, t) = pt
             progress(Progress("Fotos werden gespeichert …", i, list.size))
@@ -365,13 +369,14 @@ class Repo(val ctx: Context) {
                     throw e
                 }
                 n++
+                copiedTo[p.id] = Pair(dst.toString(), t)
             } catch (e: Exception) {
                 failed++
                 if (firstError == null) firstError = "${e.javaClass.simpleName}: ${e.message}"
             }
         }
         progress(Progress("Fertig", list.size, list.size))
-        ExportResult(n, already, failed, firstError)
+        ExportResult(n, already, failed, firstError, copiedTo)
     }
 
     private fun takenOf(src: Uri): Long? = try {
@@ -398,5 +403,18 @@ class Repo(val ctx: Context) {
         if (ok.isEmpty()) return Pair(null, emptyList())
         val sender = MediaStore.createDeleteRequest(ctx.contentResolver, ok.map { Uri.parse(it.uri) }).intentSender
         return Pair(sender, ok.map { it.id })
+    }
+
+    /** Originale aus einem Dokument-Ordner (direkt eingelesener WhatsApp-Ordner) entfernen. Gibt die erfolgreich entfernten Ids zurück. */
+    fun deleteDocs(ids: Collection<Long>): List<Long> {
+        val byId = db.photos().associateBy { it.id }
+        val out = ArrayList<Long>()
+        for (id in ids) {
+            val p = byId[id] ?: continue
+            val u = Uri.parse(p.uri)
+            if (u.authority == MediaStore.AUTHORITY) continue
+            try { if (DocumentsContract.deleteDocument(ctx.contentResolver, u)) out.add(id) } catch (e: Exception) { }
+        }
+        return out
     }
 }

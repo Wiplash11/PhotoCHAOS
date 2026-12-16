@@ -268,6 +268,11 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "photomaster.db", null, 2) {
         writableDatabase.execSQL("UPDATE photos SET category=(SELECT folder FROM manual WHERE photo_id=photos.id) WHERE id IN (SELECT photo_id FROM manual WHERE folder IN (SELECT name FROM folders))")
     }
 
+    /** Foto zeigt nach dem Kopieren auf die neue Datei im Galerie-Ordner (Analyse, Ordner und Duplikat-Info bleiben). */
+    fun repointPhoto(id: Long, uri: String, bucket: String) {
+        writableDatabase.execSQL("UPDATE photos SET uri=?, bucket=? WHERE id=?", arrayOf<Any>(uri, bucket, id))
+    }
+
     fun removePhotos(ids: Collection<Long>) {
         val db = writableDatabase
         db.beginTransaction()

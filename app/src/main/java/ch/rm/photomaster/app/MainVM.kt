@@ -20,7 +20,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 
 class ChatMsg(val fromUser: Boolean, val text: String)
-class DeleteReq(val sender: IntentSender, val ids: List<Long>)
+class DeleteReq(val sender: IntentSender, val ids: List<Long>, val repoint: Map<Long, Pair<String, String>>? = null)
 class Suggestion(val title: String, val detail: String, val button: String, val action: String)
 
 const val UNASSIGNED = "Nicht zugeordnet"
@@ -170,6 +170,52 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ---- WhatsApp auf die Ordner verteilen -----------------------------------------------------------------------
+    class WaOffer(val copied: Map<Long, Pair<String, String>>)
+    val waOffer = MutableStateFlow<WaOffer?>(null)
+
+    fun sortWhatsApp() {
+        if (!modelsReady.value) { toast("Die KI-Modelle sind noch nicht installiert."); return }
+        val ids = photos.value.filter { repo.isWhatsApp(it) }.map { it.id }.toSet()
+        if (ids.isEmpty()) { toast("Keine WhatsApp-Bilder da. Lies sie zuerst über „Aus Galerie importieren“ ein."); return }
+        if (folders.value.isEmpty()) { toast("Lege zuerst Ordner an (✨ KI schlägt Ordner vor)."); return }
+        runJob {
+            repo.analyzeAndSort({ progress.value = it }, { cancelled })
+            if (cancelled) { toast("Abgebrochen."); return@runJob }
+            val wa = repo.db.photos().filter { it.id in ids }
+            val targets = wa.mapNotNull { repo.exportTarget(it) }.toSet()
+            val left = wa.count { repo.exportTarget(it) == null }
+            val r = repo.saveSorted(targets, { progress.value = it }, ids)
+            val dup = wa.count { repo.exportTarget(it) == DUP_ALBUM }
+            val blur = wa.count { repo.exportTarget(it) == BLUR_ALBUM }
+            say("WhatsApp: ${wa.size} Bild(er) geprüft. ${r.copied} in deine Ordner kopiert (davon $dup nach „$DUP_ALBUM“, $blur nach „$BLUR_ALBUM“)." +
+                (if (left > 0) " $left blieben unsicher oder ohne Ordner und liegen weiter in WhatsApp." else "") +
+                (if (r.failed > 0) " ${r.failed} Fehler: ${r.firstError}" else ""))
+            toast("${r.copied} WhatsApp-Bild(er) verteilt.")
+            if (r.copiedTo.isNotEmpty()) waOffer.value = WaOffer(r.copiedTo)
+        }
+    }
+
+    /** Erst jetzt, nach deiner Bestätigung: Originale aus dem WhatsApp-Ordner entfernen (nur die, die sicher kopiert sind). */
+    fun confirmEmptyWhatsApp() {
+        val o = waOffer.value ?: return
+        waOffer.value = null
+        viewModelScope.launch {
+            val docIds = withContext(Dispatchers.IO) { repo.deleteDocs(o.copied.keys) }
+            for (id in docIds) o.copied[id]?.let { repo.db.repointPhoto(id, it.first, it.second) }
+            val rest = o.copied.keys.filter { it !in docIds }
+            if (rest.isNotEmpty()) {
+                try {
+                    val (sender, ok) = withContext(Dispatchers.IO) { repo.deleteRequest(rest) }
+                    if (sender != null && ok.isNotEmpty()) deleteReq.value = DeleteReq(sender, ok, o.copied.filterKeys { it in ok })
+                } catch (e: Exception) { toast("Löschen nicht möglich: ${e.message}") }
+            }
+            refresh()
+            if (docIds.isNotEmpty()) toast("${docIds.size} Original(e) aus dem WhatsApp-Ordner entfernt.")
+        }
+    }
+    fun keepWhatsApp() { waOffer.value = null }
+
     // ---- KI schlägt Ordner vor -----------------------------------------------------------------------------------
     val ideas = MutableStateFlow<List<FolderIdea>?>(null)
 
@@ -226,7 +272,10 @@ class MainVM(app: Application) : AndroidViewModel(app) {
 
     fun onDeleteResult(ok: Boolean) {
         val r = deleteReq.value; deleteReq.value = null
-        if (ok && r != null) { repo.db.removePhotos(r.ids); refresh(); toast("${r.ids.size} Foto(s) vom Handy gelöscht.") }
+        if (ok && r != null) {
+            if (r.repoint != null) { for (id in r.ids) r.repoint[id]?.let { repo.db.repointPhoto(id, it.first, it.second) }; refresh(); toast("${r.ids.size} Original(e) aus dem WhatsApp-Ordner entfernt. Die Bilder liegen jetzt in deinen Ordnern.") }
+            else { repo.db.removePhotos(r.ids); refresh(); toast("${r.ids.size} Foto(s) vom Handy gelöscht.") }
+        }
     }
 
     // ---- Speichern / Zurücksetzen --------------------------------------------------------------------------------
