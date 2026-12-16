@@ -162,7 +162,16 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         if (photos.value.isEmpty()) { toast("Importiere zuerst Fotos."); return }
         if (folders.value.isEmpty()) { suggestIdeas(); return }      // noch keine Ordner: erst analysieren, dann schlägt die KI Ordner vor
         runJob {
+            // WhatsApp wird immer mitgenommen: neue Bilder einlesen, Quell-Ordner (WhatsApp, Duplikate) auflösen, damit ihre Fotos mit allen anderen zusammen sortiert werden
+            val was = withContext(Dispatchers.IO) { repo.listAlbums().filter { it.rel.lowercase().contains("whatsapp") || it.name.lowercase().contains("whatsapp") }.map { it.name }.toSet() }
+            if (was.isNotEmpty()) repo.importAlbums(was) { progress.value = it }
+            val src = HashSet<Long>()
+            withContext(Dispatchers.IO) { for (f in repo.db.folders()) if (repo.isSourceName(f.name)) src.addAll(repo.db.releaseFolder(f.name)) }
             val fill = repo.analyzeAndSort({ progress.value = it }, { cancelled })
+            if (!cancelled) withContext(Dispatchers.IO) {
+                val wa = repo.db.photos().filter { repo.isWhatsApp(it) }.map { it.id }
+                parkDuplicates(src + wa)       // echte Duplikate bleiben im Ordner „Duplikate“
+            }
             if (cancelled) { toast("Abgebrochen."); say("Analyse abgebrochen. Bereits analysierte Fotos bleiben gespeichert.") }
             else {
                 val total = fill.values.sum()
