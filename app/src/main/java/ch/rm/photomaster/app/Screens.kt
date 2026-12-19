@@ -405,13 +405,14 @@ fun PhotosTab(vm: MainVM, photos: List<Photo>, folderNames: List<String>) {
         filter == "blurry" -> photos.filter { it.sharpLabel == "stark_unscharf" || it.sharpLabel == "leicht_unscharf" }
         filter == "sharp" -> photos.filter { it.sharpLabel == "scharf" }
         filter == "dups" -> photos.filter { it.dupGroup > 0 }
+        filter == "errors" -> photos.filter { it.error != null }
         filter == "nodate" -> photos.filter { it.date == null }
         filter.startsWith("year:") -> photos.filter { it.date?.startsWith(filter.removePrefix("year:")) == true }
         else -> photos
     }
     PhotoBrowser(vm, list, folderNames, header = {
         LazyRow(Modifier.padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            val chips = listOf("all" to "Alle ${photos.size}", "blurry" to "Unscharf", "dups" to "Duplikate", "nodate" to "Ohne Datum", "sharp" to "Scharf")
+            val chips = listOf("all" to "Alle ${photos.size}", "blurry" to "Unscharf", "dups" to "Duplikate", "nodate" to "Ohne Datum", "sharp" to "Scharf") + (if (photos.any { it.error != null }) listOf("errors" to "Fehler ${photos.count { it.error != null }}") else emptyList())
             items(chips.size) { i -> FilterChip(filter == chips[i].first, { filter = chips[i].first }, label = { Text(chips[i].second) }) }
         }
     }, emptyText = "Keine Fotos in dieser Ansicht.")
@@ -630,6 +631,10 @@ fun ExportDialog(vm: MainVM, list: List<ExportItem>) {
         title = { Text("Ordnerstruktur in die Galerie") },
         text = {
             Column {
+                val ps = vm.photos.collectAsState().value
+                val nd = ps.count { it.dupGroup > 0 && !it.dupBest }; val nu = ps.count { it.category == UNASSIGNED }; val nb = ps.count { it.sharpLabel == "stark_unscharf" && !it.manualQ }
+                Text("Vorschau: ${ps.size} Fotos · $nd Duplikate · $nb stark unscharf · $nu unsicher (bleiben auf dem Stapel). Es wird erst kopiert, wenn du unten bestätigst.", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Spacer(6)
                 Text("Kreuze die Ordner an, die als Album in deine Galerie sollen. Es werden Kopien angelegt (Pictures/<Ordnername>), mit den Original-Dateinamen. Deine Originale bleiben unverändert, schon vorhandene Fotos werden nicht doppelt kopiert.\n„neu“ = wird jetzt kopiert. „schon da“ = diese Fotos liegen schon im gleichnamigen Galerie-Album.", color = MUTED, fontSize = 12.sp)
                 Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                     TextButton({ chosen.clear(); chosen.addAll(list.filter { it.count > 0 }.map { it.name }) }) { Text("Alle neuen") }

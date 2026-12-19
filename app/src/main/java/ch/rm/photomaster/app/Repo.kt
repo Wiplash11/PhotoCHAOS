@@ -306,6 +306,13 @@ class Repo(val ctx: Context) {
 
     // ---- Auf dem Handy speichern / löschen ---------------------------------------------------------------------
     /** In welchen Galerie-Ordner ein Foto beim Export kommt: stark unscharfe -> "Fotos unscharf", überzählige Duplikate -> "Duplikate", sonst sein Ordner. */
+    /** Prüft, dass die Kopie wirklich lesbar im Zielordner liegt (gleiche Größe wie das Original), bevor ein Original entfernt werden darf. */
+    fun verifyCopy(src: String, dst: String): Boolean = try {
+        val a = ctx.contentResolver.openInputStream(Uri.parse(src))?.use { ins -> var n = 0L; val b = ByteArray(65536); while (true) { val r = ins.read(b); if (r < 0) break; n += r }; n } ?: -1L
+        val c = ctx.contentResolver.openInputStream(Uri.parse(dst))?.use { ins -> var n = 0L; val b = ByteArray(65536); while (true) { val r = ins.read(b); if (r < 0) break; n += r }; n } ?: -2L
+        a > 0 && a == c
+    } catch (e: Exception) { false }
+
     fun isMessengerName(n: String): Boolean = listOf("whatsapp", "telegram", "signal", "messenger").any { n.lowercase().contains(it) }
     /** Quell-Ordner: Messenger und „Duplikate“. Dorthin sortiert die KI von selbst nichts; ihre Fotos werden beim Sortieren auf die anderen Ordner verteilt. */
     fun isSourceName(n: String): Boolean = isMessengerName(n) || n.trim().equals(DUP_ALBUM, true)

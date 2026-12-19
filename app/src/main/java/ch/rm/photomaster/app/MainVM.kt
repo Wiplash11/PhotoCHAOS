@@ -40,6 +40,20 @@ class MainVM(app: Application) : AndroidViewModel(app) {
     val places = MutableStateFlow<List<Pair<String, Int>>>(emptyList())
     @Volatile var offerUndo = false
     private var lastUndo: Map<Long, Db.Snap>? = null
+    private var lowBat = false
+
+    /** Abbruch durch dich oder bei fast leerem Akku (ohne Ladegerät). Bereits Analysiertes bleibt gespeichert; beim nächsten Start geht es dort weiter. */
+    private fun stopNow(): Boolean {
+        if (cancelled) return true
+        val i = getApplication<android.app.Application>().registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+        if (i != null) {
+            val lvl = i.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, 100) * 100 / maxOf(1, i.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100))
+            val charging = i.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, 0).let { it == android.os.BatteryManager.BATTERY_STATUS_CHARGING || it == android.os.BatteryManager.BATTERY_STATUS_FULL }
+            if (lvl <= 8 && !charging) { lowBat = true; cancelled = true; return true }
+        }
+        return false
+    }
+    private fun abortedText() = if (lowBat) { lowBat = false; "Akku fast leer: pausiert. Alles bisher Analysierte ist gespeichert. Lade das Handy und starte erneut, es geht dort weiter." } else "Abgebrochen. Bereits analysierte Fotos bleiben gespeichert."
     val pendingFilter = MutableStateFlow<String?>(null)
     val pendingOpenFolder = MutableStateFlow<String?>(null)
     val pendingTab = MutableStateFlow<Int?>(null)
@@ -162,21 +176,25 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         if (photos.value.isEmpty()) { toast("Importiere zuerst Fotos."); return }
         if (folders.value.isEmpty()) { suggestIdeas(); return }      // noch keine Ordner: erst analysieren, dann schlägt die KI Ordner vor
         runJob {
+            val t0 = System.currentTimeMillis()
             // WhatsApp wird immer mitgenommen: neue Bilder einlesen, Quell-Ordner (WhatsApp, Duplikate) auflösen, damit ihre Fotos mit allen anderen zusammen sortiert werden
             val was = withContext(Dispatchers.IO) { repo.listAlbums().filter { it.rel.lowercase().contains("whatsapp") || it.name.lowercase().contains("whatsapp") }.map { it.name }.toSet() }
             if (was.isNotEmpty()) repo.importAlbums(was) { progress.value = it }
             val src = HashSet<Long>()
             withContext(Dispatchers.IO) { for (f in repo.db.folders()) if (repo.isSourceName(f.name)) src.addAll(repo.db.releaseFolder(f.name)) }
-            val fill = repo.analyzeAndSort({ progress.value = it }, { cancelled })
+            val fill = repo.analyzeAndSort({ progress.value = it }, { stopNow() })
             if (!cancelled) withContext(Dispatchers.IO) {
                 val wa = repo.db.photos().filter { repo.isWhatsApp(it) }.map { it.id }
                 parkDuplicates(src + wa)       // echte Duplikate bleiben im Ordner „Duplikate“
             }
-            if (cancelled) { toast("Abgebrochen."); say("Analyse abgebrochen. Bereits analysierte Fotos bleiben gespeichert.") }
+            if (cancelled) { val t = abortedText(); toast(t); say(t) }
             else {
                 val total = fill.values.sum()
                 val txt = if (fill.isEmpty()) "Die KI hat kein Foto sicher einem deiner Ordner zugeordnet." else "Sortiert: " + fill.entries.sortedByDescending { it.value }.joinToString(", ") { "${it.key.split("/").last()} ${it.value}" }
+                val errs = repo.db.photos().filter { it.error != null }
+                val min = (System.currentTimeMillis() - t0) / 60000.0
                 toast("Fertig. $total Foto(s) in deine Ordner sortiert."); say(txt)
+                say("Bericht: Dauer ${"%.1f".format(min)} Min. · ${repo.db.photos().size} Fotos insgesamt · ${errs.size} nicht lesbar" + (if (errs.isNotEmpty()) " (Liste: Reiter „Alle Fotos“ → Fehler). Erste: " + errs.take(3).joinToString { "${it.name}: ${it.error}" } else "."))
                 openExport()        // gleich anbieten: die KI-Ordnerstruktur in die Galerie exportieren (alle Ordner mit neuen Fotos sind vorgewählt)
             }
         }
@@ -184,9 +202,11 @@ class MainVM(app: Application) : AndroidViewModel(app) {
 
     /** Echte Duplikate bleiben im App-Ordner „Duplikate“ (falls es ihn gibt). */
     private fun parkDuplicates(ids: Set<Long>) {
-        val dupFolder = repo.db.folders().firstOrNull { it.name.trim().equals(DUP_ALBUM, true) } ?: return
         val dups = repo.db.photos().filter { it.id in ids && it.dupGroup > 0 && !it.dupBest }.map { it.id }
-        if (dups.isNotEmpty()) repo.db.assign(dups, dupFolder.name)
+        if (dups.isEmpty()) return
+        if (repo.db.folders().none { it.name.trim().equals(DUP_ALBUM, true) }) repo.db.addFolder(DUP_ALBUM, "")   // „Duplikate“ legt die App selbst an
+        val dupFolder = repo.db.folders().first { it.name.trim().equals(DUP_ALBUM, true) }
+        repo.db.assign(dups, dupFolder.name)
     }
 
     fun defaultTargets(sources: Set<String>): Set<String> = folders.value.map { it.name }.filter { it !in sources && !repo.isSourceName(it) }.toSet()
@@ -200,11 +220,11 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         if (sources.isEmpty()) { toast("Wähle mindestens einen Quell-Ordner."); return }
         runJob {
             val ids = HashSet<Long>()
-            withContext(Dispatchers.IO) { for (n in sources) ids.addAll(repo.db.releaseFolder(n)) }
+            withContext(Dispatchers.IO) { for (n in sources) ids.addAll(repo.db.photos().filter { it.category == n }.map { it.id }); lastUndo = repo.db.snapshot(ids); for (n in sources) repo.db.releaseFolder(n) }
             if (ids.isEmpty()) { toast("In den gewählten Ordnern liegen keine Fotos."); return@runJob }
             refresh()
-            repo.analyzeAndSort({ progress.value = it }, { cancelled }, targets, ids)
-            if (cancelled) { toast("Abgebrochen."); return@runJob }
+            repo.analyzeAndSort({ progress.value = it }, { stopNow() }, targets, ids)
+            if (cancelled) { toast(abortedText()); return@runJob }
             withContext(Dispatchers.IO) { parkDuplicates(ids) }
             val after = repo.db.photos().filter { it.id in ids }
             val dups = after.count { it.dupGroup > 0 && !it.dupBest }
@@ -212,7 +232,7 @@ class MainVM(app: Application) : AndroidViewModel(app) {
             val parts = by.entries.filter { it.key != null && it.key != UNASSIGNED }.sortedByDescending { it.value }.joinToString(", ") { "${it.key!!.split("/").last()} ${it.value}" }
             val left = by[UNASSIGNED] ?: 0
             say("${after.size} Foto(s) aus ${sources.joinToString(", ") { "„$it“" }} geprüft. Duplikate (bleiben in „$DUP_ALBUM“): $dups. Verteilt: ${parts.ifEmpty { "nichts" }}." + (if (left > 0) " $left passen zu keinem gewählten Ordner (Unsicher)." else "") + " Unten kannst du die Ordner markieren und in deine Galerie übertragen.")
-            toast("${after.size} Foto(s) geprüft, $dups Duplikate.")
+            toast("${after.size} Foto(s) geprüft, $dups Duplikate.", undo = true)
             refresh()
         }
     }
@@ -235,8 +255,8 @@ class MainVM(app: Application) : AndroidViewModel(app) {
             val ids = (repo.db.photos().filter { repo.isWhatsApp(it) }.map { it.id } + released).toSet()
             if (ids.isEmpty()) { toast("Keine WhatsApp-Bilder gefunden."); say("Ich habe keine WhatsApp-Bilder gefunden. Prüfe den Zugriff auf deine Fotos oder lies den WhatsApp-Ordner direkt ein."); return@runJob }
             // 3. analysieren (auch gegen alle schon vorhandenen Fotos: Duplikate) und auf die Ordner verteilen
-            repo.analyzeAndSort({ progress.value = it }, { cancelled })
-            if (cancelled) { toast("Abgebrochen."); return@runJob }
+            repo.analyzeAndSort({ progress.value = it }, { stopNow() })
+            if (cancelled) { toast(abortedText()); return@runJob }
             withContext(Dispatchers.IO) { parkDuplicates(ids) }
             val wa = repo.db.photos().filter { it.id in ids }
             val targets = wa.mapNotNull { repo.exportTarget(it) }.toSet()
@@ -249,7 +269,10 @@ class MainVM(app: Application) : AndroidViewModel(app) {
                 (if (r.failed > 0) " ${r.failed} Fehler: ${r.firstError}" else ""))
             toast("${r.copied} WhatsApp-Bild(er) verteilt.")
             refresh()
-            if (r.copiedTo.isNotEmpty()) waOffer.value = WaOffer(r.copiedTo)
+            val src = repo.db.photos().associateBy { it.id }
+            val safe = withContext(Dispatchers.IO) { r.copiedTo.filter { (id, d) -> src[id]?.let { repo.verifyCopy(it.uri, d.first) } == true } }
+            if (safe.isNotEmpty()) waOffer.value = WaOffer(safe)
+            if (safe.size < r.copiedTo.size) say("${r.copiedTo.size - safe.size} Kopie(n) konnte ich nicht sicher prüfen. Deren Originale bleiben in WhatsApp liegen.")
         }
     }
 
@@ -281,8 +304,8 @@ class MainVM(app: Application) : AndroidViewModel(app) {
         if (photos.value.isEmpty()) { toast("Importiere zuerst Fotos."); return }
         if (photos.value.any { it.analyzed }) { openIdeas(); return }
         runJob {
-            val ok = repo.analyzeOnly({ progress.value = it }, { cancelled })
-            if (!ok) toast("Abgebrochen.") else openIdeas()
+            val ok = repo.analyzeOnly({ progress.value = it }, { stopNow() })
+            if (!ok) toast(abortedText()) else openIdeas()
         }
     }
 
