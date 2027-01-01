@@ -157,6 +157,10 @@ jobs:
           "$BT/apksigner" verify --verbose "$GITHUB_WORKSPACE/PhotoChaos.apk" | head -n 8
           echo "== Manifest =="
           "$BT/aapt2" dump badging "$GITHUB_WORKSPACE/PhotoChaos.apk" | grep -E "^package|sdkVersion|native-code" || true
+          echo "== Offline-Prüfung: keine Netzwerk-Berechtigung =="
+          PERMS=$("$BT/aapt2" dump permissions "$GITHUB_WORKSPACE/PhotoChaos.apk")
+          echo "$PERMS"
+          if echo "$PERMS" | grep -qiE "INTERNET|ACCESS_NETWORK_STATE|ACCESS_WIFI_STATE"; then echo "::error title=App ist nicht offline::Die APK fordert eine Netzwerk-Berechtigung an."; exit 1; fi
           echo "== Modelle in der APK =="
           unzip -l "$GITHUB_WORKSPACE/PhotoChaos.apk" | grep -E "assets/models/bpe_vocab.dat" || { echo "::error title=Wortliste fehlt in der APK::assets/models/bpe_vocab.dat fehlt."; exit 1; }
           unzip -l "$GITHUB_WORKSPACE/PhotoChaos.apk" | grep -E "assets/models/" || { echo "::error title=Modelle fehlen in der APK::assets/models/ ist leer."; exit 1; }
